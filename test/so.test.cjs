@@ -160,5 +160,66 @@ check('filter cari 200807319', so.filterDetailRows(allResults, { status: '', loc
 check('filter cari + status KURANG', so.filterDetailRows(allResults, { status: 'KURANG', location: '', query: '200807319' }).map((r) => r.item), ['200807319']);
 check('tanpa filter = 31 baris', so.filterDetailRows(allResults, { status: '', location: '', query: '' }).length, 31);
 
+// 8. Status Export: deteksi perubahan, nomor batch, kolom CSV
+console.log('== 8. Status Export ==');
+// Sesi sintetis: A (10:00) -> B (14:00) -> C (15:00), item+bin yang sama.
+const sessA = { id: 'sess-A', fileName: 'PI20261211001-Rah-LT2.csv', soDate: '2026-12-11', uploadedAt: '2026-12-11T10:00:00.000Z' };
+const sessB = { id: 'sess-B', fileName: 'PI20261211002-Rah-LT2.csv', soDate: '2026-12-11', uploadedAt: '2026-12-11T14:00:00.000Z' };
+const sessC = { id: 'sess-C', fileName: 'PI20261211003-Rah-LT2.csv', soDate: '2026-12-11', uploadedAt: '2026-12-11T15:00:00.000Z' };
+const expSessions = [sessA, sessB, sessC];
+function expRow(sessionId, file, item, location, selisih, batchId) {
+  return { sessionId, file, item, location, selisih, exportBatchId: batchId || null, exportedAt: batchId ? '2026-12-11T10:30:00.000Z' : null };
+}
+// Contoh dari diskusi: selisih -3 sudah di-export, hasil baru 0 -> koreksi +3.
+// Dua grup terpisah: 200457120 (hasil baru selisih SAMA -> tetap SUDAH) dan
+// 400028909 (hasil baru selisih BEDA -> Ada perubahan).
+const expRows = [
+  expRow('sess-A', 'PI20261211001-Rah-LT2.csv', '200457120', 'LT2H', -3, 'EXP-20261211-001'),
+  expRow('sess-B', 'PI20261211002-Rah-LT2.csv', '200457120', 'LT2H', -3, null),
+  expRow('sess-A', 'PI20261211001-Rah-LT2.csv', '400028909', 'LT2H', -3, 'EXP-20261211-001'),
+  expRow('sess-C', 'PI20261211003-Rah-LT2.csv', '400028909', 'LT2H', 0, null),
+  expRow('sess-A', 'PI20261211001-Rah-LT2.csv', '200387200', 'LT2H', 0, 'EXP-20261211-001'),
+  expRow('sess-A', 'PI20261211001-Rah-LT2.csv', '999999999', 'LT2H', 5, null),
+  expRow('sess-B', 'PI20261211002-Rah-LT2.csv', '200457120', 'LT2F', 5, null),
+];
+const ann = so.computeExportStatus(expRows, expSessions);
+const key = (r) => so.exportRowKey(r);
+check('baris yg di-export -> SUDAH', ann[key(expRows[0])].exportStatus, 'SUDAH');
+check('baris yg di-export: selisih terakhir', ann[key(expRows[0])].lastExportedSelisih, -3);
+check('hasil baru selisih SAMA -> tetap SUDAH', ann[key(expRows[1])].exportStatus, 'SUDAH');
+check('hasil baru selisih sama: batch lama', ann[key(expRows[1])].exportBatchId, 'EXP-20261211-001');
+check('hasil baru selisih BEDA -> Ada perubahan', ann[key(expRows[3])].exportStatus, 'BERUBAH');
+check('perubahan: dulu -3 kini 0', ann[key(expRows[3])].lastExportedSelisih, -3);
+check('perubahan: koreksi +3', ann[key(expRows[3])].koreksi, 3);
+check('baris tanpa riwayat -> BELUM', ann[key(expRows[5])].exportStatus, 'BELUM');
+check('bin lain tanpa riwayat -> BELUM', ann[key(expRows[6])].exportStatus, 'BELUM');
+check('baris di-export sendiri -> SUDAH', ann[key(expRows[4])].exportStatus, 'SUDAH');
+// Nomor batch berurutan per hari
+check('batch pertama hari itu', so.nextBatchId([], '2026-12-11'), 'EXP-20261211-001');
+check('batch berurutan', so.nextBatchId(['EXP-20261211-001', 'EXP-20261211-002'], '2026-12-11'), 'EXP-20261211-003');
+check('hari baru mulai 001', so.nextBatchId(['EXP-20261211-002'], '2026-12-12'), 'EXP-20261212-001');
+check('batch 009 -> 010', so.nextBatchId(['EXP-20261211-009', 'EXP-20261211-010'], '2026-12-11'), 'EXP-20261211-011');
+// CSV export: kolom baru + isi koreksi
+const sessById = { 'sess-A': sessA, 'sess-B': sessB, 'sess-C': sessC };
+const annOf = (r) => ann[key(r)];
+const csv = so.buildExportCSV(expRows, sessById, 'EXP-20261211-002', annOf);
+const csvLines = csv.replace(/^\uFEFF/, '').split('\r\n');
+check('CSV header kolom baru', csvLines[0].split(',').slice(-3), ['Export Batch', 'Selisih Terakhir di-Export', 'Koreksi']);
+const cols = (line) => line.split(',');
+check('CSV baris BERUBAH: batch + dulu -3 + koreksi 3', cols(csvLines[4]).slice(-3), ['EXP-20261211-002', '-3', '3']);
+check('CSV export pertama: selisih terakhir + koreksi kosong', cols(csvLines[6]).slice(-3), ['EXP-20261211-002', '', '']);
+check('CSV baris SUDAH ulang: selisih terakhir -3, koreksi kosong', cols(csvLines[1]).slice(-3), ['EXP-20261211-002', '-3', '']);
+// Filter status export (dipakai renderTable + exportCSV)
+const withStatus = expRows.map((r) => Object.assign({}, r, { exportStatus: ann[key(r)].exportStatus }));
+check('filter Ada perubahan', so.filterDetailRows(withStatus, { exportStatus: 'BERUBAH' }).length, 1);
+check('filter Sudah di-export', so.filterDetailRows(withStatus, { exportStatus: 'SUDAH' }).length, 4);
+check('filter Belum di-export', so.filterDetailRows(withStatus, { exportStatus: 'BELUM' }).length, 2);
+check('filter export via fungsi', so.filterDetailRows(expRows, { exportStatus: 'BERUBAH', exportStatusOf: (r) => ann[key(r)].exportStatus }).length, 1);
+// Data asli (31 baris, belum ada yang di-export) -> semua BELUM
+const realAnn = so.computeExportStatus(allResults, sessions);
+const realBelum = allResults.filter((r) => realAnn[so.exportRowKey(r)].exportStatus === 'BELUM').length;
+check('data asli: semua BELUM di-export', realBelum, 31);
+check('data asli: SUDAH 0', allResults.filter((r) => realAnn[so.exportRowKey(r)].exportStatus === 'SUDAH').length, 0);
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);

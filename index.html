@@ -47,6 +47,8 @@
   .badge.lebih { background: #fef3c7; color: #92400e; }
   .badge.kurang { background: #fee2e2; color: #b91c1c; }
   .badge.tidak-ada-di-bin, .badge.item-tidak-ada { background: #ede9fe; color: #6d28d9; }
+  .badge.berubah { background: #ffedd5; color: #9a3412; }
+  .export-detail { font-size: 11px; color: #9a3412; margin-top: 2px; white-space: nowrap; }
   .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
   .filters select, .filters input[type="search"] { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
   .filters input[type="search"] { flex: 1; min-width: 200px; }
@@ -152,13 +154,19 @@
           <option value="ITEM TIDAK ADA">ITEM TIDAK ADA</option>
         </select>
         <select id="filterLocation"><option value="">Semua lokasi</option></select>
+        <select id="filterExport">
+          <option value="">Semua status export</option>
+          <option value="BELUM">Belum di-export</option>
+          <option value="SUDAH">Sudah di-export</option>
+          <option value="BERUBAH">Ada perubahan</option>
+        </select>
         <input type="search" id="search" placeholder="Cari Item No., deskripsi, atau barcode...">
         <button id="exportBtn" type="button">Export CSV</button>
       </div>
       <p class="info-line" id="rowCount"></p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Item No.</th><th>Deskripsi</th><th>Barcode</th><th>Lokasi</th><th>Inspector</th><th>File SO</th><th class="num">Qty SO</th><th class="num">Qty Sistem di Bin</th><th class="num">Selisih</th><th>Status</th><th class="num">Qty Sistem Total</th><th>UoM Sistem</th></tr></thead>
+          <thead><tr><th>Item No.</th><th>Deskripsi</th><th>Barcode</th><th>Lokasi</th><th>Inspector</th><th>File SO</th><th class="num">Qty SO</th><th class="num">Qty Sistem di Bin</th><th class="num">Selisih</th><th>Status</th><th class="num">Qty Sistem Total</th><th>UoM Sistem</th><th>Status Export</th></tr></thead>
           <tbody id="detailBody"></tbody>
         </table>
       </div>
@@ -199,7 +207,9 @@
       <li>Kunci pencocokan: <b>ProductName di CSV = Item No. di stock</b> (awalan huruf C di depan kode dibuang, contoh C400110377 → 400110377) dan <b>Location di CSV = Bin Code di stock</b>. Barcode tidak dipakai sebagai kunci.</li>
       <li>Kolom <b>Qty Sistem Total</b> menunjukkan total qty item tersebut di semua bin — berguna bila satu item tersebar di banyak bin.</li>
       <li><b>Semua Item Stock</b> menampilkan seluruh item baseline (2.991 item), satu baris per Item No., dengan tanda <b>Sudah di-SO</b> atau <b>Belum di-SO</b>. Status Sudah/Belum mengikuti filter tanggal/sesi di atas — bila filter dipersempit ke satu tanggal/sesi, hanya SO pada lingkup itu yang dihitung.</li>
-      <li><b>Export CSV</b> mengeluarkan persis baris yang sedang tampil di Tabel Detail Perbandingan — mengikuti filter tanggal/sesi, status, lokasi, dan pencarian.</li>
+      <li><b>Export CSV</b> mengeluarkan persis baris yang sedang tampil di Tabel Detail Perbandingan — mengikuti filter tanggal/sesi, status, lokasi, pencarian, dan status export.</li>
+      <li><b>Status Export</b> menempel di tiap baris: <b>Belum di-export</b> (belum pernah keluar), <b>Sudah di-export</b> (pernah ikut ter-export, lengkap dengan jamnya), <b>Ada perubahan</b> (hasil SO terbaru untuk item+bin yang sama selisihnya berbeda dari yang terakhir di-export — ditampilkan "dulu −3 → kini 0"). Bila hasil baru selisihnya sama dengan yang terakhir di-export, status tetap "Sudah di-export". Baris yang sudah di-export dan ikut ter-export ulang tanpa perubahan akan diminta konfirmasi dulu.</li>
+      <li>Tiap export diberi nomor batch <b>EXP-YYYYMMDD-NNN</b> (berurutan per hari) — nama file jadi <b>hasil-stock-opname-EXP-20261211-001.csv</b> dan CSV berisi kolom <b>Export Batch</b>, <b>Selisih Terakhir di-Export</b>, dan <b>Koreksi</b> (selisih baru − selisih terakhir di-export). Status export tersimpan di Supabase (tabel <b>so_exports</b> + kolom di <b>so_results</b>, lihat supabase/migration-export-status.sql) — sebelum migrasi itu dijalankan, file tetap terunduh tetapi statusnya belum bisa tersimpan permanen.</li>
       <li>Kolom SellingPrice di CSV tidak dipakai untuk nilai rupiah karena isinya hampir semua 1.</li>
       <li>File mentah (xlsx/csv) tidak disimpan utuh — yang disimpan adalah baseline terkompresi dan hasil perbandingan per sesi beserta metadata (nama file, tanggal SO, waktu upload, lokasi, inspector).</li>
     </ul>
