@@ -43,6 +43,7 @@
   .table-wrap { overflow-x: auto; max-height: 560px; }
   .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
   .badge.cocok { background: #dcfce7; color: #15803d; }
+  .badge.belum { background: #e2e8f0; color: #475569; }
   .badge.lebih { background: #fef3c7; color: #92400e; }
   .badge.kurang { background: #fee2e2; color: #b91c1c; }
   .badge.tidak-ada-di-bin, .badge.item-tidak-ada { background: #ede9fe; color: #6d28d9; }
@@ -162,6 +163,29 @@
         </table>
       </div>
     </div>
+
+    <div class="card" id="stockListCard" style="display:none">
+      <h2>Semua Item Stock</h2>
+      <p class="info-line">Total item: <b id="stockCountTotal">-</b> &nbsp;|&nbsp; Sudah di-SO: <b id="stockCountSudah">-</b> &nbsp;|&nbsp; Belum di-SO: <b id="stockCountBelum">-</b></p>
+      <p class="info-line" id="stockScope"></p>
+      <div class="filters">
+        <select id="stockFilter">
+          <option value="">Semua item</option>
+          <option value="SUDAH">Sudah di-SO</option>
+          <option value="BELUM">Belum di-SO</option>
+        </select>
+        <input type="search" id="stockSearch" placeholder="Cari Item No. atau deskripsi...">
+        <button id="stockPrevBtn" type="button">‹ Sebelumnya</button>
+        <button id="stockNextBtn" type="button">Berikutnya ›</button>
+      </div>
+      <p class="info-line" id="stockRowCount"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Item No.</th><th>Deskripsi</th><th class="num">Total Qty Sistem</th><th class="num">Jumlah Bin</th><th>Status SO</th><th>Tgl SO Terakhir</th><th>File SO Terakhir</th><th>Lokasi / Bin</th><th class="num">Qty SO</th><th class="num">Qty Sistem di Bin</th><th class="num">Selisih</th><th>Status Terakhir</th></tr></thead>
+          <tbody id="stockBody"></tbody>
+        </table>
+      </div>
+    </div>
   </div>
 
   <div class="card">
@@ -174,6 +198,8 @@
       <li><b>ITEM TIDAK ADA</b> — item tidak ditemukan sama sekali di file stock.</li>
       <li>Kunci pencocokan: <b>ProductName di CSV = Item No. di stock</b> (awalan huruf C di depan kode dibuang, contoh C400110377 → 400110377) dan <b>Location di CSV = Bin Code di stock</b>. Barcode tidak dipakai sebagai kunci.</li>
       <li>Kolom <b>Qty Sistem Total</b> menunjukkan total qty item tersebut di semua bin — berguna bila satu item tersebar di banyak bin.</li>
+      <li><b>Semua Item Stock</b> menampilkan seluruh item baseline (2.991 item), satu baris per Item No., dengan tanda <b>Sudah di-SO</b> atau <b>Belum di-SO</b>. Status Sudah/Belum mengikuti filter tanggal/sesi di atas — bila filter dipersempit ke satu tanggal/sesi, hanya SO pada lingkup itu yang dihitung.</li>
+      <li><b>Export CSV</b> mengeluarkan persis baris yang sedang tampil di Tabel Detail Perbandingan — mengikuti filter tanggal/sesi, status, lokasi, dan pencarian.</li>
       <li>Kolom SellingPrice di CSV tidak dipakai untuk nilai rupiah karena isinya hampir semua 1.</li>
       <li>File mentah (xlsx/csv) tidak disimpan utuh — yang disimpan adalah baseline terkompresi dan hasil perbandingan per sesi beserta metadata (nama file, tanggal SO, waktu upload, lokasi, inspector).</li>
     </ul>

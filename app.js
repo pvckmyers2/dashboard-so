@@ -207,6 +207,56 @@
     return Object.keys(groups).sort().map(function (k) { return groups[k]; });
   }
 
+  // Filter tabel detail (dipakai BERSAMA oleh renderTable dan exportCSV supaya
+  // export mengeluarkan persis baris yang sedang tampil).
+  // opts: {status, location, query} — query dicari di Item No., deskripsi, barcode.
+  function filterDetailRows(baseRes, opts) {
+    var st = opts.status || '', loc = opts.location || '', q = (opts.query || '').toLowerCase();
+    return (baseRes || []).filter(function (r) {
+      if (st && r.status !== st) return false;
+      if (loc && r.location !== loc) return false;
+      if (q && (r.item.toLowerCase().indexOf(q) === -1 && r.description.toLowerCase().indexOf(q) === -1 && r.barcode.indexOf(q) === -1)) return false;
+      return true;
+    });
+  }
+
+  // Daftar semua item unik baseline + tanda Sudah/Belum di-SO.
+  // stock: hasil buildStockIndex / buildStockIndexFromCompact ({byBin, byItem}).
+  // results: baris hasil SO yang sedang tampil (mengikuti filter tanggal/sesi).
+  // sessions: sesi yang sedang tampil (untuk tanggal/upload SO terakhir).
+  // "SO terakhir" tiap item = baris dengan (soDate, uploadedAt, file) terbaru.
+  // Baris ITEM TIDAK ADA (item tidak ada di stock) tidak masuk daftar ini.
+  function buildStockItemList(stock, results, sessions) {
+    if (!stock || !stock.byItem) return [];
+    var sessById = {};
+    (sessions || []).forEach(function (s) { sessById[s.id] = s; });
+    var binCount = {};
+    Object.keys(stock.byBin || {}).forEach(function (key) {
+      var item = key.split('|')[0];
+      binCount[item] = (binCount[item] || 0) + 1;
+    });
+    var lastByItem = {};
+    (results || []).forEach(function (r) {
+      if (!Object.prototype.hasOwnProperty.call(stock.byItem, r.item)) return;
+      var s = sessById[r.sessionId] || {};
+      var k = [s.soDate || '', s.uploadedAt || '', r.file || ''].join('|');
+      var prev = lastByItem[r.item];
+      if (!prev || k > prev.key) lastByItem[r.item] = { key: k, row: r, soDate: s.soDate || '', uploadedAt: s.uploadedAt || '' };
+    });
+    return Object.keys(stock.byItem).sort().map(function (item) {
+      var info = stock.byItem[item];
+      var last = lastByItem[item] || null;
+      return {
+        item: item, description: info.description || '', uom: info.uom || '',
+        totalQty: info.total, binCount: binCount[item] || 0,
+        sudahSO: !!last,
+        lastSO: last ? { soDate: last.soDate, uploadedAt: last.uploadedAt, file: last.row.file || '',
+          location: last.row.location || '', qtySO: last.row.qtySO,
+          qtySistemBin: last.row.qtySistemBin, selisih: last.row.selisih, status: last.row.status } : null
+      };
+    });
+  }
+
   function fmt(n) { if (n == null) return '-'; return Number(n).toLocaleString('id-ID'); }
   function fmtDate(iso) {
     if (!iso) return '-';
@@ -225,6 +275,7 @@
     normalizeItemNo: normalizeItemNo, parseCSV: parseCSV, parseQty: parseQty, parseSoDate: parseSoDate,
     todayLocal: todayLocal, buildStockIndex: buildStockIndex, buildStockIndexFromCompact: buildStockIndexFromCompact,
     compareSession: compareSession, computeSummary: computeSummary, groupBy: groupBy,
+    filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
     fmt: fmt, fmtDate: fmtDate, fmtDateTime: fmtDateTime, normStr: normStr
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -435,6 +486,7 @@
     renderGroupTable($('byLocation'), groupBy(res, function (r) { return r.location; }), 'Lokasi / Bin');
     renderSessionTable();
     renderTable(res);
+    renderStockList();
     $('results').style.display = (stockIndex || sessions.length) ? 'block' : 'none';
   }
 
@@ -502,13 +554,7 @@
     locSel.innerHTML = '<option value="">Semua lokasi</option>';
     locs.forEach(function (l) { var o = document.createElement('option'); o.value = l; o.textContent = l; locSel.appendChild(o); });
     locSel.value = curLoc;
-    var st = $('filterStatus').value, q = normStr($('search').value).toLowerCase();
-    var list = baseRes.filter(function (r) {
-      if (st && r.status !== st) return false;
-      if (curLoc && r.location !== curLoc) return false;
-      if (q && (r.item.toLowerCase().indexOf(q) === -1 && r.description.toLowerCase().indexOf(q) === -1 && r.barcode.indexOf(q) === -1)) return false;
-      return true;
-    });
+    var list = filterDetailRows(baseRes, { status: $('filterStatus').value, location: curLoc, query: normStr($('search').value) });
     $('rowCount').textContent = 'Menampilkan ' + fmt(list.length) + ' dari ' + fmt(baseRes.length) + ' baris (filter tanggal/sesi di atas, ditambah filter di sini).';
     var tbody = $('detailBody');
     tbody.innerHTML = '';
@@ -526,6 +572,68 @@
     });
   }
 
+  // ---------- Semua Item Stock ----------
+  var stockFilter = '', stockSearch = '', stockPage = 0;
+  var STOCK_PAGE_SIZE = 50;
+
+  function renderStockList() {
+    var card = $('stockListCard');
+    if (!stockIndex) { card.style.display = 'none'; return; }
+    card.style.display = 'block';
+    var list = buildStockItemList(stockIndex, resultsForSummary(), sessionsForSummary());
+    var sudah = list.filter(function (r) { return r.sudahSO; }).length;
+    $('stockCountTotal').textContent = fmt(list.length);
+    $('stockCountSudah').textContent = fmt(sudah);
+    $('stockCountBelum').textContent = fmt(list.length - sudah);
+    $('stockScope').textContent = 'Status Sudah/Belum dihitung dari sesi SO yang sedang tampil (' +
+      (selectedDate() ? 'tanggal SO ' + fmtDate(selectedDate()) : 'semua tanggal') +
+      (selectedSessionId() ? ' — 1 sesi terpilih' : ' — ' + sessionsForSummary().length + ' sesi') + ').';
+    var q = stockSearch.toLowerCase();
+    var filtered = list.filter(function (r) {
+      if (stockFilter === 'SUDAH' && !r.sudahSO) return false;
+      if (stockFilter === 'BELUM' && r.sudahSO) return false;
+      if (q && r.item.toLowerCase().indexOf(q) === -1 && r.description.toLowerCase().indexOf(q) === -1) return false;
+      return true;
+    });
+    var pages = Math.max(1, Math.ceil(filtered.length / STOCK_PAGE_SIZE));
+    if (stockPage >= pages) stockPage = pages - 1;
+    if (stockPage < 0) stockPage = 0;
+    var pageRows = filtered.slice(stockPage * STOCK_PAGE_SIZE, stockPage * STOCK_PAGE_SIZE + STOCK_PAGE_SIZE);
+    $('stockRowCount').textContent = 'Menampilkan ' + fmt(pageRows.length) + ' dari ' + fmt(filtered.length) +
+      ' item (dari total ' + fmt(list.length) + ' item stock). Halaman ' + (stockPage + 1) + ' dari ' + pages + '.';
+    $('stockPrevBtn').disabled = stockPage === 0;
+    $('stockNextBtn').disabled = stockPage >= pages - 1;
+    var tbody = $('stockBody');
+    tbody.innerHTML = '';
+    pageRows.forEach(function (r) {
+      var tr = document.createElement('tr');
+      function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
+      td(r.item); td(r.description || '-');
+      td(fmt(r.totalQty), 'num'); td(fmt(r.binCount), 'num');
+      var tdS = document.createElement('td');
+      tdS.appendChild(el('span', r.sudahSO ? 'badge cocok' : 'badge belum', r.sudahSO ? 'Sudah di-SO' : 'Belum di-SO'));
+      tr.appendChild(tdS);
+      var last = r.lastSO;
+      if (last) {
+        td(fmtDate(last.soDate)); td(last.file || '-'); td(last.location || '-');
+        td(fmt(last.qtySO), 'num');
+        td(last.qtySistemBin == null ? '-' : fmt(last.qtySistemBin), 'num');
+        td(last.selisih == null ? '-' : (last.selisih > 0 ? '+' : '') + fmt(last.selisih), 'num');
+        var tdSt = document.createElement('td'); tdSt.appendChild(el('span', statusClass(last.status), last.status)); tr.appendChild(tdSt);
+      } else {
+        td('—'); td('—'); td('—');
+        td('—', 'num'); td('—', 'num'); td('—', 'num');
+        td('—');
+      }
+      tbody.appendChild(tr);
+    });
+    if (!pageRows.length) {
+      var tr0 = document.createElement('tr');
+      var td0 = document.createElement('td'); td0.colSpan = 12; td0.textContent = 'Tidak ada item untuk filter ini.';
+      tr0.appendChild(td0); tbody.appendChild(tr0);
+    }
+  }
+
   function retrySave(session) {
     var res = allResults.filter(function (r) { return r.sessionId === session.id; });
     saveSession(session, res).then(function (ok) {
@@ -537,7 +645,9 @@
   }
 
   function exportCSV() {
-    var res = resultsForSummary();
+    // Export mengikuti SEMUA filter yang sedang tampil di tabel detail
+    // (tanggal/sesi + status + lokasi + pencarian), bukan hanya tanggal/sesi.
+    var res = filterDetailRows(resultsForSummary(), { status: $('filterStatus').value, location: $('filterLocation').value, query: normStr($('search').value) });
     if (!res.length) return;
     var head = ['Item No.', 'Deskripsi', 'Barcode', 'Lokasi/Bin', 'Inspector', 'File SO', 'Tanggal SO', 'Qty SO', 'Qty Sistem di Bin', 'Selisih', 'Status', 'Qty Sistem Total Semua Bin', 'UoM Sistem'];
     function esc(v) { var s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
@@ -621,6 +731,10 @@
     $('filterStatus').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('filterLocation').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('search').addEventListener('input', function () { renderTable(resultsForSummary()); });
+    $('stockFilter').addEventListener('change', function (e) { stockFilter = e.target.value; stockPage = 0; renderStockList(); });
+    $('stockSearch').addEventListener('input', function (e) { stockSearch = e.target.value; stockPage = 0; renderStockList(); });
+    $('stockPrevBtn').addEventListener('click', function () { if (stockPage > 0) { stockPage--; renderStockList(); } });
+    $('stockNextBtn').addEventListener('click', function () { stockPage++; renderStockList(); });
     $('exportBtn').addEventListener('click', exportCSV);
     initSupabase();
     refresh();

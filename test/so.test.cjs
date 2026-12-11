@@ -118,5 +118,47 @@ check('baseline gzip: baris', stock2.totalRows, 5445);
 check('baseline gzip: item unik', stock2.distinctItems, 2991);
 check('baseline gzip: ukuran b64 (KB)', Math.round(b64.length / 1024) < 400, true);
 
+// 6. Semua Item Stock: semua item baseline + tanda Sudah/Belum di-SO
+console.log('== 6. Semua Item Stock ==');
+const stockList = so.buildStockItemList(stock, allResults, sessions);
+check('semua item stock', stockList.length, 2991);
+// 30 item unik SO, TETAPI 1 di antaranya (356700) tidak ada di stock,
+// jadi yang bisa bertanda Sudah di daftar stock hanya 29.
+check('sudah di-SO', stockList.filter((r) => r.sudahSO).length, 29);
+check('belum di-SO', stockList.filter((r) => !r.sudahSO).length, 2962);
+const sudah200387200 = stockList.find((r) => r.item === '200387200');
+check('200387200 sudah di-SO', sudah200387200.sudahSO, true);
+check('200387200 SO terakhir', [sudah200387200.lastSO.soDate, sudah200387200.lastSO.file, sudah200387200.lastSO.location, sudah200387200.lastSO.qtySO, sudah200387200.lastSO.qtySistemBin, sudah200387200.lastSO.selisih, sudah200387200.lastSO.status],
+  ['2026-10-14', 'PI20261014002-RAH-LT2.csv', 'LT2H', 209, 209, 0, 'COCOK']);
+check('200387200 total qty + bin', [sudah200387200.totalQty, sudah200387200.binCount], [218, 3]);
+const belum24100 = stockList.find((r) => r.item === '24100');
+check('24100 belum di-SO', [belum24100.sudahSO, belum24100.lastSO], [false, null]);
+check('24100 total qty + bin', [belum24100.totalQty, belum24100.binCount], [17, 1]);
+// item yang di-SO di 2 lokasi: SO terakhir = tanggal SO terbaru (LT2H 2026-10-14, bukan PL 13 2026-06-29)
+const item400110377 = stockList.find((r) => r.item === '400110377');
+check('400110377 sudah di-SO', item400110377.sudahSO, true);
+check('400110377 SO terakhir LT2H', [item400110377.lastSO.soDate, item400110377.lastSO.location, item400110377.lastSO.qtySO, item400110377.lastSO.status],
+  ['2026-10-14', 'LT2H', 142, 'KURANG']);
+// lingkup filter: hanya sesi LT2A -> Sudah = 9 (10 baris, 1 item tidak ada di stock)
+const lt2aResults = allResults.filter((r) => r.sessionId === 'sess-PI20261117018-Rah-LT2.csv');
+const lt2aSessions = sessions.filter((s) => s.id === 'sess-PI20261117018-Rah-LT2.csv');
+const lt2aList = so.buildStockItemList(stock, lt2aResults, lt2aSessions);
+check('lingkup LT2A: sudah di-SO', lt2aList.filter((r) => r.sudahSO).length, 9);
+check('lingkup LT2A: total tetap 2991', lt2aList.length, 2991);
+// tanpa hasil SO -> semua Belum; tanpa stock -> daftar kosong
+check('tanpa SO: sudah 0', so.buildStockItemList(stock, [], []).filter((r) => r.sudahSO).length, 0);
+check('stock null -> daftar kosong', so.buildStockItemList(null, allResults, sessions), []);
+
+// 7. Export CSV mengikuti filter tabel detail (status + lokasi + pencarian)
+console.log('== 7. Export mengikuti filter tabel ==');
+const kurang = so.filterDetailRows(allResults, { status: 'KURANG', location: '', query: '' });
+check('filter status KURANG', kurang.length, 10);
+check('filter KURANG semua berstatus KURANG', kurang.every((r) => r.status === 'KURANG'), true);
+check('filter KURANG bukan 31 baris', kurang.length !== 31, true);
+check('filter lokasi LT2H + KURANG', so.filterDetailRows(allResults, { status: 'KURANG', location: 'LT2H', query: '' }).length, 5);
+check('filter cari 200807319', so.filterDetailRows(allResults, { status: '', location: '', query: '200807319' }).length, 1);
+check('filter cari + status KURANG', so.filterDetailRows(allResults, { status: 'KURANG', location: '', query: '200807319' }).map((r) => r.item), ['200807319']);
+check('tanpa filter = 31 baris', so.filterDetailRows(allResults, { status: '', location: '', query: '' }).length, 31);
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
