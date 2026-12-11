@@ -15,6 +15,12 @@
   function normStr(v) { return String(v == null ? '' : v).trim(); }
   function normKey(v) { return normStr(v).toUpperCase(); }
 
+  // Menu login awal: username admin. Password TIDAK disimpan polos di kode —
+  // yang disimpan hanya hash SHA-256-nya. Sesi login bertahan selama tab dibuka.
+  var LOGIN_USER = 'admin';
+  var LOGIN_PASS_HASH = '2880b0a4897cbd89dffd60e0698ed22cd86285fda7d6a546207aa48f2c72fb2e';
+  var AUTH_KEY = 'so-auth';
+
   // "C400110377" -> "400110377". Hanya buang satu C di depan bila sisanya diawali angka.
   function normalizeItemNo(raw) {
     var s = normStr(raw).toUpperCase();
@@ -715,6 +721,7 @@
     filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
     paginateList: paginateList, textMatches: textMatches,
     formatChosenFiles: formatChosenFiles, stockToggleLabel: stockToggleLabel,
+    LOGIN_USER: LOGIN_USER, LOGIN_PASS_HASH: LOGIN_PASS_HASH, checkLogin: checkLogin,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
     buildExportCSV: buildExportCSV,
     resetTableTargets: resetTableTargets, buildResetSummary: buildResetSummary,
@@ -1569,6 +1576,49 @@
     });
   }
 
+  // Fungsi login (konstanta LOGIN_USER / LOGIN_PASS_HASH / AUTH_KEY ada di atas,
+  // sebelum objek api, supaya nilainya sudah terisi saat diekspor).
+  function isLoggedIn() {
+    try { return window.sessionStorage.getItem(AUTH_KEY) === '1'; } catch (e) { return false; }
+  }
+  function sha256Hex(str) {
+    if (typeof window === 'undefined' || !window.crypto || !window.crypto.subtle) return Promise.reject(new Error('WebCrypto tidak tersedia'));
+    var data = new TextEncoder().encode(str);
+    return window.crypto.subtle.digest('SHA-256', data).then(function (buf) {
+      return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    });
+  }
+  function checkLogin(user, passHash) {
+    return normStr(user) === LOGIN_USER && passHash === LOGIN_PASS_HASH;
+  }
+  function applyLogin() {
+    document.body.classList.toggle('locked', !isLoggedIn());
+  }
+  function tryLogin() {
+    var u = $('loginUser').value, p = $('loginPass').value;
+    var btn = $('loginBtn');
+    btn.disabled = true; btn.textContent = 'Memeriksa...';
+    sha256Hex(p).then(function (h) {
+      btn.disabled = false; btn.textContent = 'Masuk';
+      if (checkLogin(u, h)) {
+        try { window.sessionStorage.setItem(AUTH_KEY, '1'); } catch (e) {}
+        $('loginError').style.display = 'none';
+        $('loginPass').value = '';
+        applyLogin();
+        initSupabase();
+      } else {
+        $('loginError').textContent = 'Username atau password salah.';
+        $('loginError').style.display = 'block';
+        $('loginPass').value = '';
+        $('loginPass').focus();
+      }
+    }, function () {
+      btn.disabled = false; btn.textContent = 'Masuk';
+      $('loginError').textContent = 'Browser ini tidak mendukung login aman (WebCrypto). Coba browser lain.';
+      $('loginError').style.display = 'block';
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     // Pilih file dulu, tekan Proses untuk memproses (tidak otomatis saat dipilih).
     function armUpload(inputId, btnId, nameElId, getNames) {
@@ -1625,7 +1675,15 @@
     $('stockNextBtn').addEventListener('click', function () { stockPage++; renderStockList(); });
     $('exportBtn').addEventListener('click', exportCSV);
     $('resetBtn').addEventListener('click', resetAllData);
-    initSupabase();
+    $('loginBtn').addEventListener('click', tryLogin);
+    $('loginPass').addEventListener('keydown', function (e) { if (e.key === 'Enter') tryLogin(); });
+    $('loginUser').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('loginPass').focus(); });
+    $('logoutBtn').addEventListener('click', function () {
+      try { window.sessionStorage.removeItem(AUTH_KEY); } catch (e) {}
+      window.location.reload();
+    });
+    applyLogin();
+    if (isLoggedIn()) initSupabase();
     refresh();
   });
 })(typeof window !== 'undefined' ? window : globalThis);

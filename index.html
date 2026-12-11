@@ -10,7 +10,7 @@
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #f2f5f9; color: #1f2937; }
-  header { background: #1565c0; color: #fff; padding: 22px 24px; }
+  header { background: #1565c0; color: #fff; padding: 22px 24px; position: relative; }
   header h1 { margin: 0; font-size: 24px; }
   header p { margin: 6px 0 0; opacity: .92; font-size: 14px; }
   main { max-width: 1240px; margin: 0 auto; padding: 20px 16px 48px; }
@@ -55,6 +55,17 @@
   button { padding: 9px 16px; border-radius: 8px; border: 1px solid #1565c0; background: #1565c0; color: #fff; font-size: 14px; cursor: pointer; }
   button.mini { padding: 2px 8px; font-size: 12px; }
   button.danger { background: #b91c1c; border-color: #b91c1c; }
+  button.logout { position: absolute; top: 18px; right: 20px; background: transparent; border: 1px solid rgba(255,255,255,.7); color: #fff; padding: 6px 14px; font-size: 13px; }
+  #loginScreen { display: none; min-height: 100vh; align-items: center; justify-content: center; padding: 20px; }
+  body.locked #loginScreen { display: flex; }
+  body.locked header, body.locked main, body.locked footer { display: none; }
+  .login-card { background: #fff; border: 1px solid #dbe4f0; border-radius: 12px; padding: 28px; width: 100%; max-width: 360px; box-shadow: 0 8px 30px rgba(15, 40, 80, .12); }
+  .login-card h1 { margin: 0 0 6px; font-size: 22px; color: #0d47a1; }
+  .login-card p { margin: 0 0 4px; color: #475569; font-size: 14px; }
+  .login-card label { display: block; font-weight: 600; margin: 14px 0 6px; }
+  .login-card input { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; }
+  .login-card button { width: 100%; margin-top: 18px; }
+  .login-error { color: #b91c1c; font-size: 13px; display: none; margin-top: 10px; }
   .reset-zone { margin-top: 16px; padding-top: 14px; border-top: 1px solid #fecaca; }
   .status { display: none; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
   .status.ok { display: block; background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; }
@@ -68,9 +79,22 @@
 </style>
 </head>
 <body>
+<div id="loginScreen">
+  <div class="login-card">
+    <h1>Dashboard SO</h1>
+    <p>Stock Opname vs Stock Sistem — masuk untuk melanjutkan.</p>
+    <label for="loginUser">Username</label>
+    <input id="loginUser" type="text" autocomplete="username" placeholder="Username">
+    <label for="loginPass">Password</label>
+    <input id="loginPass" type="password" autocomplete="current-password" placeholder="Password">
+    <p class="login-error" id="loginError">Username atau password salah.</p>
+    <button id="loginBtn" type="button">Masuk</button>
+  </div>
+</div>
 <header>
   <h1>Dashboard SO — Stock Opname vs Stock Sistem</h1>
   <p>Baseline stock Lyra dan MNH di-upload sebagai acuan (boleh satu dulu, boleh dua-duanya). File hasil SO masuk berkali-kali sepanjang hari — tiap file langsung jadi 1 sesi dan tersimpan, tetap bisa dilihat besok.</p>
+  <button id="logoutBtn" type="button" class="logout">Keluar</button>
 </header>
 <main>
   <div id="sbStatus" class="sb-status">Menghubungkan ke Supabase...</div>

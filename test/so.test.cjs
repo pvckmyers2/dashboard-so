@@ -550,5 +550,14 @@ console.log('== 13. Buka/tutup file stock ==');
 check('label saat terbuka', so.stockToggleLabel(false), '▾ Sembunyikan file stock');
 check('label saat tertutup', so.stockToggleLabel(true), '▸ Tampilkan file stock');
 
+// 14. Menu login awal (username admin; password hanya sebagai hash SHA-256)
+console.log('== 14. Menu login ==');
+check('username login = admin', so.LOGIN_USER, 'admin');
+check('hash password 64 heksadesimal', /^[0-9a-f]{64}$/.test(so.LOGIN_PASS_HASH), true);
+check('login benar (user + hash cocok)', so.checkLogin('admin', so.LOGIN_PASS_HASH), true);
+check('login salah: user lain', so.checkLogin('user', so.LOGIN_PASS_HASH), false);
+check('login salah: hash lain', so.checkLogin('admin', '00'.repeat(32)), false);
+check('login salah: user kosong', so.checkLogin('', so.LOGIN_PASS_HASH), false);
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
