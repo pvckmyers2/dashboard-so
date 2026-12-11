@@ -714,6 +714,7 @@
     compareSession: compareSession, computeSummary: computeSummary, groupBy: groupBy,
     filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
     paginateList: paginateList, textMatches: textMatches,
+    formatChosenFiles: formatChosenFiles,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
     buildExportCSV: buildExportCSV,
     resetTableTargets: resetTableTargets, buildResetSummary: buildResetSummary,
@@ -1430,9 +1431,24 @@
       fmt(zoneStockIndex.totalRows) + ' baris, ' + fmt(zoneStockIndex.distinctItems) + ' item. Ketersediaan = stock awal − pemakaian export.';
   }
 
-  function onZoneFile(file, pt) {
-    if (!file) return;
-    if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); return; }
+  // Teks yang tampil setelah file dipilih, sebelum tombol Proses ditekan.
+  function formatChosenFiles(names) {
+    if (!names || !names.length) return '';
+    return names.join(', ') + ' — belum diproses, tekan tombol Proses';
+  }
+
+  // Kembalikan tombol Proses ke keadaan awal setelah selesai (atau gagal):
+  // input dikosongkan supaya file yang sama bisa dipilih lagi.
+  function finishUpload(inputId, btnId) {
+    $(inputId).value = '';
+    var b = $(btnId);
+    b.disabled = true;
+    b.textContent = 'Proses';
+  }
+
+  function onZoneFile(file, pt, done) {
+    if (!file) { if (done) done(); return; }
+    if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); if (done) done(); return; }
     var reader = new FileReader();
     reader.onload = function (e) {
       try {
@@ -1442,10 +1458,11 @@
         var zones = distinctZoneCodes(rows);
         if (!zones.some(function (z) { var u = z.toUpperCase(); return u.indexOf('MODA') !== -1 || u.indexOf('TATYA') !== -1; })) {
           showStatus('File zone ditolak: Zone Code di file ini ' + (zones.length ? zones.join(', ') : '(tidak ada)') + ' — bukan MODA/TATYA. Pastikan file yang di-upload adalah file zone MODA/TATYA.', true);
+          if (done) done();
           return;
         }
         var idx = buildStockIndex(rows);
-        if (idx.error) { showStatus(idx.error, true); return; }
+        if (idx.error) { showStatus(idx.error, true); if (done) done(); return; }
         zoneStockIndexes[pt] = idx;
         zoneMetas[pt] = { fileName: file.name, uploadedAt: new Date().toISOString(), totalRows: idx.totalRows };
         $(pt === 'Lyra' ? 'zoneFileNameLyra' : 'zoneFileNameMnh').textContent = file.name;
@@ -1455,15 +1472,20 @@
           if (ok) showStatus('File zone ' + pt + ' tersimpan di Supabase. Keterangan LEBIH kini menampilkan ketersediaan zone.', false);
           else showStatus('File zone ' + pt + ' tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase. Upload ulang setelah Supabase terhubung.', true);
           refresh();
+          if (done) done();
+        }, function () {
+          showStatus('File zone ' + pt + ' tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase. Upload ulang setelah Supabase terhubung.', true);
+          refresh();
+          if (done) done();
         });
-      } catch (err) { showStatus('Gagal membaca file zone: ' + err.message, true); }
+      } catch (err) { showStatus('Gagal membaca file zone: ' + err.message, true); if (done) done(); }
     };
     reader.readAsArrayBuffer(file);
   }
 
-  function onStockFile(file, pt) {
-    if (!file) return;
-    if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); return; }
+  function onStockFile(file, pt, done) {
+    if (!file) { if (done) done(); return; }
+    if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); if (done) done(); return; }
     var reader = new FileReader();
     reader.onload = function (e) {
       try {
@@ -1471,7 +1493,7 @@
         var ws = wb.Sheets[wb.SheetNames[0]];
         var rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
         var idx = buildStockIndex(rows);
-        if (idx.error) { showStatus(idx.error, true); return; }
+        if (idx.error) { showStatus(idx.error, true); if (done) done(); return; }
         stockIndexes[pt] = idx;
         baselineMetas[pt] = { fileName: file.name, uploadedAt: new Date().toISOString(), totalRows: idx.totalRows };
         rebuildMergedStock();
@@ -1483,20 +1505,27 @@
           if (ok) showStatus('Baseline ' + pt + ' tersimpan di Supabase. Sekarang upload file CSV hasil SO — tiap file langsung masuk sebagai 1 sesi.', false);
           else showStatus('Baseline ' + pt + ' tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase (tabel so_stores belum ada / belum terhubung). Upload baseline ulang setelah schema.sql dijalankan.', true);
           refresh();
+          if (done) done();
+        }, function () {
+          showStatus('Baseline ' + pt + ' tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase. Upload baseline ulang setelah Supabase terhubung.', true);
+          refresh();
+          if (done) done();
         });
-      } catch (err) { showStatus('Gagal membaca file stock: ' + err.message, true); }
+      } catch (err) { showStatus('Gagal membaca file stock: ' + err.message, true); if (done) done(); }
     };
     reader.readAsArrayBuffer(file);
   }
 
-  function onSoFiles(files) {
-    if (!files || !files.length) return;
-    if (!stockIndex) { showStatus('Upload file baseline stock (.xlsx) dulu — hasil SO tidak bisa dibandingkan tanpa acuan stock.', true); return; }
+  function onSoFiles(files, done) {
+    if (!files || !files.length) { if (done) done(); return; }
+    if (!stockIndex) { showStatus('Upload file baseline stock (.xlsx) dulu — hasil SO tidak bisa dibandingkan tanpa acuan stock.', true); if (done) done(); return; }
+    var remaining = files.length;
+    function oneDone() { remaining--; if (remaining <= 0 && done) done(); }
     Array.prototype.forEach.call(files, function (file) {
       var reader = new FileReader();
       reader.onload = function (e) {
         var parsed = parseCSV(e.target.result);
-        if (!parsed.length) { showStatus(file.name + ': tidak ada baris yang bisa dibaca (periksa header Barcode, ProductName, Inspector, Location, Quantity).', true); return; }
+        if (!parsed.length) { showStatus(file.name + ': tidak ada baris yang bisa dibaca (periksa header Barcode, ProductName, Inspector, Location, Quantity).', true); oneDone(); return; }
         var out = compareSession(stockIndex, parsed, file.name);
         var session = out.session;
         session.id = newId(); session.saved = false;
@@ -1516,6 +1545,12 @@
           if (ok) showStatus('Sesi ' + file.name + ' tersimpan di Supabase dan tetap tampil besok.', false);
           else showStatus('Sesi ' + file.name + ' tampil di halaman ini, tetapi GAGAL tersimpan: ' + (session.saveError || 'Supabase belum terhubung.') + ' Tekan "Coba lagi" di daftar sesi.', true);
           refresh();
+          oneDone();
+        }, function () {
+          session.saved = false;
+          showStatus('Sesi ' + file.name + ' tampil di halaman ini, tetapi GAGAL tersimpan. Tekan "Coba lagi" di daftar sesi.', true);
+          refresh();
+          oneDone();
         });
       };
       reader.readAsText(file);
@@ -1523,11 +1558,40 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    $('stockFileLyra').addEventListener('change', function (e) { onStockFile(e.target.files[0], 'Lyra'); });
-    $('stockFileMnh').addEventListener('change', function (e) { onStockFile(e.target.files[0], 'MNH'); });
-    $('zoneFileLyra').addEventListener('change', function (e) { onZoneFile(e.target.files[0], 'Lyra'); });
-    $('zoneFileMnh').addEventListener('change', function (e) { onZoneFile(e.target.files[0], 'MNH'); });
-    $('soFiles').addEventListener('change', function (e) { onSoFiles(e.target.files); });
+    // Pilih file dulu, tekan Proses untuk memproses (tidak otomatis saat dipilih).
+    function armUpload(inputId, btnId, nameElId, getNames) {
+      $(inputId).addEventListener('change', function (e) {
+        var files = e.target.files;
+        if (!files || !files.length) { $(btnId).disabled = true; return; }
+        $(nameElId).textContent = formatChosenFiles(getNames(files));
+        $(btnId).disabled = false;
+      });
+    }
+    armUpload('stockFileLyra', 'processStockLyra', 'stockFileNameLyra', function (f) { return [f[0].name]; });
+    armUpload('stockFileMnh', 'processStockMnh', 'stockFileNameMnh', function (f) { return [f[0].name]; });
+    armUpload('zoneFileLyra', 'processZoneLyra', 'zoneFileNameLyra', function (f) { return [f[0].name]; });
+    armUpload('zoneFileMnh', 'processZoneMnh', 'zoneFileNameMnh', function (f) { return [f[0].name]; });
+    armUpload('soFiles', 'processSo', 'soFileName', function (f) { return Array.prototype.map.call(f, function (x) { return x.name; }); });
+    $('processStockLyra').addEventListener('click', function () {
+      var b = $('processStockLyra'); b.disabled = true; b.textContent = 'Memproses...';
+      onStockFile($('stockFileLyra').files[0], 'Lyra', function () { finishUpload('stockFileLyra', 'processStockLyra'); });
+    });
+    $('processStockMnh').addEventListener('click', function () {
+      var b = $('processStockMnh'); b.disabled = true; b.textContent = 'Memproses...';
+      onStockFile($('stockFileMnh').files[0], 'MNH', function () { finishUpload('stockFileMnh', 'processStockMnh'); });
+    });
+    $('processZoneLyra').addEventListener('click', function () {
+      var b = $('processZoneLyra'); b.disabled = true; b.textContent = 'Memproses...';
+      onZoneFile($('zoneFileLyra').files[0], 'Lyra', function () { finishUpload('zoneFileLyra', 'processZoneLyra'); });
+    });
+    $('processZoneMnh').addEventListener('click', function () {
+      var b = $('processZoneMnh'); b.disabled = true; b.textContent = 'Memproses...';
+      onZoneFile($('zoneFileMnh').files[0], 'MNH', function () { finishUpload('zoneFileMnh', 'processZoneMnh'); });
+    });
+    $('processSo').addEventListener('click', function () {
+      var b = $('processSo'); b.disabled = true; b.textContent = 'Memproses...';
+      onSoFiles($('soFiles').files, function () { finishUpload('soFiles', 'processSo'); });
+    });
     $('filterDate').addEventListener('change', refresh);
     $('filterSession').addEventListener('change', refresh);
     $('filterStatus').addEventListener('change', function () { renderTable(resultsForSummary()); });

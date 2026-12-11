@@ -539,5 +539,11 @@ check('cari tidak cocok', so.textMatches('LT2A', 'LT2F'), false);
 check('cari kosong = semua cocok', so.textMatches('LT2A', ''), true);
 check('cari nama file sesi', so.textMatches('PI20261117018-Rah-LT2.csv LT2A Rahma 1 2026-11-17', 'rah-lt2'), true);
 
+// 12. Tombol Proses: teks file yang dipilih sebelum diproses
+console.log('== 12. Tombol Proses (label file terpilih) ==');
+check('label 1 file', so.formatChosenFiles(['item_bin_location_mnh_111226_SENTUL.xlsx']), 'item_bin_location_mnh_111226_SENTUL.xlsx — belum diproses, tekan tombol Proses');
+check('label 2 file SO', so.formatChosenFiles(['PI20261117018-Rah-LT2.csv', 'PI20261116014-Rah-LT2.csv']), 'PI20261117018-Rah-LT2.csv, PI20261116014-Rah-LT2.csv — belum diproses, tekan tombol Proses');
+check('label tanpa file = kosong', so.formatChosenFiles([]), '');
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
