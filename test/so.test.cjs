@@ -522,5 +522,22 @@ const csvKetNoZone = so.buildExportCSV(allResults, sessById, 'EXP-20261211-003',
 const lineLebihNoZone = csvKetNoZone.replace(/^\uFEFF/, '').split('\r\n').find((l) => l.indexOf('200457120') === 0);
 check('CSV tanpa data zone: LEBIH = file zone belum dimuat', lineLebihNoZone.indexOf('file zone belum dimuat') !== -1, true);
 
+// 11. Per-10 + cari di Ringkasan per Lokasi dan Daftar Sesi SO
+console.log('== 11. Per-10 + cari (Ringkasan & Sesi) ==');
+const pg25 = Array.from({ length: 25 }, (_, i) => 'L' + (i + 1));
+check('paginate 25 baris, halaman 1 = 10 baris', so.paginateList(pg25, 0, 10).rows.length, 10);
+check('paginate 25 baris = 3 halaman', so.paginateList(pg25, 0, 10).pages, 3);
+check('paginate halaman 3 = 5 baris (sisa)', so.paginateList(pg25, 2, 10).rows.length, 5);
+check('paginate halaman 3 baris pertama = L21', so.paginateList(pg25, 2, 10).rows[0], 'L21');
+check('paginate halaman lewat dijepit ke terakhir', so.paginateList(pg25, 9, 10).page, 2);
+check('paginate halaman negatif dijepit ke 0', so.paginateList(pg25, -3, 10).page, 0);
+check('paginate 4 baris = 1 halaman', so.paginateList(pg25.slice(0, 4), 0, 10).pages, 1);
+check('paginate daftar kosong = 1 halaman, 0 baris', so.paginateList([], 0, 10).rows.length, 0);
+check('cari cocok huruf besar/kecil (lt2h vs LT2H)', so.textMatches('LT2H', 'lt2h'), true);
+check('cari sebagian kata (Rah vs Rahma 1)', so.textMatches('Rahma 1', 'Rah'), true);
+check('cari tidak cocok', so.textMatches('LT2A', 'LT2F'), false);
+check('cari kosong = semua cocok', so.textMatches('LT2A', ''), true);
+check('cari nama file sesi', so.textMatches('PI20261117018-Rah-LT2.csv LT2A Rahma 1 2026-11-17', 'rah-lt2'), true);
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);

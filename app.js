@@ -713,6 +713,7 @@
     distinctZoneCodes: distinctZoneCodes,
     compareSession: compareSession, computeSummary: computeSummary, groupBy: groupBy,
     filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
+    paginateList: paginateList, textMatches: textMatches,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
     buildExportCSV: buildExportCSV,
     resetTableTargets: resetTableTargets, buildResetSummary: buildResetSummary,
@@ -1056,10 +1057,37 @@
     $('results').style.display = (stockIndex || sessions.length) ? 'block' : 'none';
   }
 
+  // Halaman per 10 baris untuk Ringkasan per Lokasi dan Daftar Sesi SO
+  // (pola yang sama dengan daftar Semua Item Stock).
+  var LOC_PAGE_SIZE = 10, SESS_PAGE_SIZE = 10;
+  var locPage = 0, locSearch = '', sessPage = 0, sessSearch = '';
+
+  // Potong daftar jadi satu halaman (10 baris), halaman dijepit ke rentang valid.
+  function paginateList(list, page, size) {
+    var pages = Math.max(1, Math.ceil(list.length / size));
+    if (page >= pages) page = pages - 1;
+    if (page < 0) page = 0;
+    return { rows: list.slice(page * size, page * size + size), pages: pages, page: page };
+  }
+
+  // Cocokkan teks dengan kata kunci pencarian (tak peduli huruf besar/kecil).
+  function textMatches(text, query) {
+    var q = normStr(query).toLowerCase();
+    if (!q) return true;
+    return normStr(text).toLowerCase().indexOf(q) !== -1;
+  }
+
   function renderGroupTable(tbody, groups, labelCol) {
     tbody.innerHTML = '';
     tbody.parentElement.querySelector('thead tr').children[0].textContent = labelCol;
-    groups.forEach(function (g) {
+    var filtered = groups.filter(function (g) { return textMatches(g.nama, locSearch); });
+    var pg = paginateList(filtered, locPage, LOC_PAGE_SIZE);
+    locPage = pg.page;
+    $('locRowCount').textContent = 'Menampilkan ' + fmt(pg.rows.length) + ' dari ' + fmt(filtered.length) +
+      ' lokasi. Halaman ' + (pg.page + 1) + ' dari ' + pg.pages + '.';
+    $('locPrevBtn').disabled = pg.page === 0;
+    $('locNextBtn').disabled = pg.page >= pg.pages - 1;
+    pg.rows.forEach(function (g) {
       var tr = document.createElement('tr');
       [g.nama, g.total, g.cocok, g.lebih, g.kurang, g.tidakDitemukan, g.qtySO, g.qtySistemBin].forEach(function (v, i) {
         var td = document.createElement('td');
@@ -1069,7 +1097,7 @@
       });
       tbody.appendChild(tr);
     });
-    if (!groups.length) {
+    if (!pg.rows.length) {
       var tr0 = document.createElement('tr');
       var td0 = document.createElement('td'); td0.colSpan = 8; td0.textContent = 'Belum ada data untuk filter ini.';
       tr0.appendChild(td0); tbody.appendChild(tr0);
@@ -1080,7 +1108,16 @@
     var tbody = $('sessionBody');
     tbody.innerHTML = '';
     var list = sessionsForSummary().slice().sort(function (a, b) { return b.uploadedAt.localeCompare(a.uploadedAt); });
-    list.forEach(function (s) {
+    var filtered = list.filter(function (s) {
+      return textMatches(s.fileName + ' ' + (s.location || '') + ' ' + (s.inspector || '') + ' ' + s.soDate, sessSearch);
+    });
+    var pg = paginateList(filtered, sessPage, SESS_PAGE_SIZE);
+    sessPage = pg.page;
+    $('sessRowCount').textContent = 'Menampilkan ' + fmt(pg.rows.length) + ' dari ' + fmt(filtered.length) +
+      ' sesi. Halaman ' + (pg.page + 1) + ' dari ' + pg.pages + '.';
+    $('sessPrevBtn').disabled = pg.page === 0;
+    $('sessNextBtn').disabled = pg.page >= pg.pages - 1;
+    pg.rows.forEach(function (s) {
       var tr = document.createElement('tr');
       function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
       td(fmtDate(s.soDate));
@@ -1102,7 +1139,7 @@
       tr.appendChild(tdS);
       tbody.appendChild(tr);
     });
-    if (!list.length) {
+    if (!pg.rows.length) {
       var tr0 = document.createElement('tr');
       var td0 = document.createElement('td'); td0.colSpan = 11; td0.textContent = 'Belum ada sesi SO untuk filter ini.';
       tr0.appendChild(td0); tbody.appendChild(tr0);
@@ -1498,6 +1535,12 @@
     $('filterExport').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('filterPT').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('search').addEventListener('input', function () { renderTable(resultsForSummary()); });
+    $('locSearch').addEventListener('input', function (e) { locSearch = e.target.value; locPage = 0; refresh(); });
+    $('locPrevBtn').addEventListener('click', function () { if (locPage > 0) { locPage--; refresh(); } });
+    $('locNextBtn').addEventListener('click', function () { locPage++; refresh(); });
+    $('sessSearch').addEventListener('input', function (e) { sessSearch = e.target.value; sessPage = 0; refresh(); });
+    $('sessPrevBtn').addEventListener('click', function () { if (sessPage > 0) { sessPage--; refresh(); } });
+    $('sessNextBtn').addEventListener('click', function () { sessPage++; refresh(); });
     $('stockFilter').addEventListener('change', function (e) { stockFilter = e.target.value; stockPage = 0; renderStockList(); });
     $('stockPTFilter').addEventListener('change', function (e) { stockPT = e.target.value; stockPage = 0; renderStockList(); });
     $('stockSearch').addEventListener('input', function (e) { stockSearch = e.target.value; stockPage = 0; renderStockList(); });

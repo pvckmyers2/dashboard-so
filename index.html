@@ -93,33 +93,31 @@
         <p class="file-name" id="stockFileNameMnh">Belum ada baseline MNH</p>
         <p class="info-line" id="baselineInfoMnh">MNH: belum di-upload.</p>
       </div>
-      <div class="upload-box" style="grid-column: 1 / -1">
-        <label for="soFiles">2. File hasil SO (.csv) — masuk berkali-kali</label>
-        <p>File PI*.csv hasil Stock Opname — berisi kolom Barcode, ProductName, Inspector, Location, Quantity, UoM. Tiap file langsung dihitung dan disimpan sebagai 1 sesi.</p>
-        <input type="file" id="soFiles" accept=".csv" multiple>
-        <p class="file-name" id="soFileName">Belum ada file dipilih — pilih file CSV hasil SO</p>
-      </div>
       <div class="upload-box">
-        <label for="zoneFileLyra">3a. Stock Zone Lyra (MODA/TATYA)</label>
+        <label for="zoneFileLyra">2a. Stock Zone Lyra (MODA/TATYA)</label>
         <p>File <b>item bin location Lyra zone MODA/TATYA</b> (.xlsx) — sumber ambilan baris LEBIH. File ditolak bila Zone Code-nya bukan MODA/TATYA.</p>
         <input type="file" id="zoneFileLyra" accept=".xlsx,.xls">
         <p class="file-name" id="zoneFileNameLyra">Belum ada file zone Lyra</p>
       </div>
       <div class="upload-box">
-        <label for="zoneFileMnh">3b. Stock Zone MNH (MODA/TATYA)</label>
+        <label for="zoneFileMnh">2b. Stock Zone MNH (MODA/TATYA)</label>
         <p>File <b>item bin location MNH zone MODA/TATYA</b> (.xlsx) — sumber ambilan baris LEBIH. File ditolak bila Zone Code-nya bukan MODA/TATYA.</p>
         <input type="file" id="zoneFileMnh" accept=".xlsx,.xls">
         <p class="file-name" id="zoneFileNameMnh">Belum ada file zone MNH</p>
       </div>
+      <p class="info-line" style="grid-column: 1 / -1" id="zoneInfo">Zone: belum dimuat — keterangan LEBIH menampilkan "file zone belum dimuat".</p>
       <div class="upload-box" style="grid-column: 1 / -1">
-        <p class="info-line" id="zoneInfo">Zone: belum dimuat — keterangan LEBIH menampilkan "file zone belum dimuat".</p>
+        <label for="soFiles">3. File hasil SO (.csv) — masuk berkali-kali</label>
+        <p>File PI*.csv hasil Stock Opname — berisi kolom Barcode, ProductName, Inspector, Location, Quantity, UoM. Tiap file langsung dihitung dan disimpan sebagai 1 sesi.</p>
+        <input type="file" id="soFiles" accept=".csv" multiple>
+        <p class="file-name" id="soFileName">Belum ada file dipilih — pilih file CSV hasil SO</p>
       </div>
     </div>
     <p class="info-line" id="baselineInfo">Baseline belum di-upload.</p>
     <ol class="steps">
       <li>Upload file baseline stock (.xlsx) Lyra dan MNH zone SENTUL sekali sebagai acuan — boleh satu dulu, boleh dua-duanya.</li>
-      <li>Upload file CSV hasil SO kapan saja sepanjang hari — boleh 1 file atau banyak sekaligus. Hasilnya langsung muncul dan tersimpan.</li>
       <li>Upload file stock zone MODA/TATYA Lyra dan MNH — dipakai untuk ketersediaan stock baris LEBIH.</li>
+      <li>Upload file CSV hasil SO kapan saja sepanjang hari — boleh 1 file atau banyak sekaligus. Hasilnya langsung muncul dan tersimpan.</li>
       <li>Besok, buka lagi dashboard ini: baseline dan semua sesi SO kemarin tetap tampil. Pilih tanggal SO untuk melihat hari tertentu.</li>
     </ol>
     <div class="reset-zone">
@@ -154,6 +152,12 @@
 
     <div class="card">
       <h2>Ringkasan per Lokasi / Bin</h2>
+      <div class="filters">
+        <input type="search" id="locSearch" placeholder="Cari lokasi / bin...">
+        <button id="locPrevBtn" type="button">‹ Sebelumnya</button>
+        <button id="locNextBtn" type="button">Berikutnya ›</button>
+      </div>
+      <p class="info-line" id="locRowCount"></p>
       <div class="table-wrap" style="max-height:400px">
         <table>
           <thead><tr><th>Lokasi / Bin</th><th class="num">Baris</th><th class="num">Cocok</th><th class="num">Lebih</th><th class="num">Kurang</th><th class="num">Tdk Ditemukan</th><th class="num">Qty SO</th><th class="num">Qty Sistem</th></tr></thead>
@@ -164,6 +168,12 @@
 
     <div class="card">
       <h2>Daftar Sesi SO</h2>
+      <div class="filters">
+        <input type="search" id="sessSearch" placeholder="Cari file, lokasi, atau inspector...">
+        <button id="sessPrevBtn" type="button">‹ Sebelumnya</button>
+        <button id="sessNextBtn" type="button">Berikutnya ›</button>
+      </div>
+      <p class="info-line" id="sessRowCount"></p>
       <div class="table-wrap" style="max-height:400px">
         <table>
           <thead><tr><th>Tgl SO</th><th>Waktu Upload</th><th>File</th><th>Lokasi</th><th>Inspector</th><th class="num">Baris</th><th class="num">Cocok</th><th class="num">Lebih</th><th class="num">Kurang</th><th class="num">Tdk Ditemukan</th><th>Status Simpan</th></tr></thead>
