@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dashboard SO — Stock Opname vs Stock Sistem</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="supabase/config.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; background: #f2f5f9; color: #1f2937; }
+  header { background: #1565c0; color: #fff; padding: 22px 24px; }
+  header h1 { margin: 0; font-size: 24px; }
+  header p { margin: 6px 0 0; opacity: .92; font-size: 14px; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px 16px 48px; }
+  .card { background: #fff; border: 1px solid #dbe3ec; border-radius: 10px; padding: 18px 20px; margin-bottom: 18px; }
+  .card h2 { margin: 0 0 12px; font-size: 18px; color: #0d47a1; }
+  .upload-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .upload-grid { grid-template-columns: 1fr; } }
+  .upload-box { border: 2px dashed #90caf9; border-radius: 10px; padding: 16px; background: #f7fbff; }
+  .upload-box label { display: block; font-weight: 600; margin-bottom: 6px; }
+  .upload-box p { margin: 6px 0; font-size: 13px; color: #475569; }
+  .upload-box .file-name { font-size: 13px; color: #1565c0; word-break: break-all; }
+  input[type="file"] { margin-top: 8px; }
+  ol.steps { margin: 8px 0 0; padding-left: 20px; font-size: 14px; line-height: 1.7; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; }
+  @media (max-width: 1000px) { .kpi-grid { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 560px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+  .kpi { background: #fff; border: 1px solid #dbe3ec; border-radius: 10px; padding: 14px; }
+  .kpi .label { font-size: 12px; color: #64748b; text-transform: uppercase; letter-spacing: .04em; }
+  .kpi .value { font-size: 28px; font-weight: 700; margin-top: 4px; }
+  .kpi.cocok .value { color: #15803d; }
+  .kpi.lebih .value { color: #b45309; }
+  .kpi.kurang .value { color: #b91c1c; }
+  .kpi.tidak .value { color: #6d28d9; }
+  .kpi.blue .value { color: #1565c0; }
+  .info-line { font-size: 13px; color: #475569; margin: 4px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid #e2e8f0; padding: 8px 10px; text-align: left; }
+  th { background: #eef4fb; color: #0d47a1; position: sticky; top: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-wrap { overflow-x: auto; max-height: 560px; }
+  .badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .badge.cocok { background: #dcfce7; color: #15803d; }
+  .badge.lebih { background: #fef3c7; color: #92400e; }
+  .badge.kurang { background: #fee2e2; color: #b91c1c; }
+  .badge.tidak-ada-di-bin, .badge.item-tidak-ada { background: #ede9fe; color: #6d28d9; }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .filters select, .filters input[type="search"] { padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 14px; }
+  .filters input[type="search"] { flex: 1; min-width: 200px; }
+  button { padding: 9px 16px; border-radius: 8px; border: 1px solid #1565c0; background: #1565c0; color: #fff; font-size: 14px; cursor: pointer; }
+  button.mini { padding: 2px 8px; font-size: 12px; }
+  .status { display: none; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
+  .status.ok { display: block; background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; }
+  .status.error { display: block; background: #fdecea; color: #7f1d1d; border: 1px solid #f5c6cb; }
+  .sb-status { font-size: 13px; padding: 8px 12px; border-radius: 8px; margin-bottom: 16px; }
+  .sb-status.ok { background: #e8f5e9; color: #1b5e20; }
+  .sb-status.error { background: #fff3e0; color: #7c2d12; }
+  .note { font-size: 13px; color: #475569; line-height: 1.6; }
+  .note li { margin-bottom: 4px; }
+  footer { text-align: center; color: #64748b; font-size: 12px; padding: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Dashboard SO — Stock Opname vs Stock Sistem</h1>
+  <p>Baseline stock di-upload sekali sebagai acuan. File hasil SO masuk berkali-kali sepanjang hari — tiap file langsung jadi 1 sesi dan tersimpan, tetap bisa dilihat besok.</p>
+</header>
+<main>
+  <div id="sbStatus" class="sb-status">Menghubungkan ke Supabase...</div>
+  <div id="status" class="status"></div>
+
+  <div class="card">
+    <h2>Upload File</h2>
+    <div class="upload-grid">
+      <div class="upload-box">
+        <label for="stockFile">1. Baseline stock (.xlsx) — upload sekali</label>
+        <p>File <b>item bin location</b> — berisi kolom Item No., Description, Quantity, Bin Code, dan Unit of Measure Code. Disimpan sebagai acuan, tidak perlu upload ulang besok.</p>
+        <input type="file" id="stockFile" accept=".xlsx,.xls">
+        <p class="file-name" id="stockFileName">Belum ada baseline</p>
+        <p class="info-line" id="baselineInfo">Baseline belum di-upload.</p>
+      </div>
+      <div class="upload-box">
+        <label for="soFiles">2. File hasil SO (.csv) — masuk berkali-kali</label>
+        <p>File PI*.csv hasil Stock Opname — berisi kolom Barcode, ProductName, Inspector, Location, Quantity, UoM. Tiap file langsung dihitung dan disimpan sebagai 1 sesi.</p>
+        <input type="file" id="soFiles" accept=".csv" multiple>
+        <p class="file-name" id="soFileName">Belum ada file SO hari ini</p>
+      </div>
+    </div>
+    <ol class="steps">
+      <li>Upload file baseline stock (.xlsx) sekali sebagai acuan.</li>
+      <li>Upload file CSV hasil SO kapan saja sepanjang hari — boleh 1 file atau banyak sekaligus. Hasilnya langsung muncul dan tersimpan.</li>
+      <li>Besok, buka lagi dashboard ini: baseline dan semua sesi SO kemarin tetap tampil. Pilih tanggal SO untuk melihat hari tertentu.</li>
+    </ol>
+  </div>
+
+  <div id="results" style="display:none">
+    <div class="card">
+      <h2>Filter Tampilan</h2>
+      <div class="filters">
+        <label for="filterDate">Tanggal SO:</label>
+        <select id="filterDate"></select>
+        <label for="filterSession">Sesi:</label>
+        <select id="filterSession"></select>
+      </div>
+      <p class="info-line" id="summaryScope"></p>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi blue"><div class="label">Total Baris SO</div><div class="value" id="kpiTotal">-</div></div>
+      <div class="kpi cocok"><div class="label">Cocok</div><div class="value" id="kpiCocok">-</div></div>
+      <div class="kpi lebih"><div class="label">Lebih (+)</div><div class="value" id="kpiLebih">-</div></div>
+      <div class="kpi kurang"><div class="label">Kurang (−)</div><div class="value" id="kpiKurang">-</div></div>
+      <div class="kpi tidak"><div class="label">Tidak Ditemukan</div><div class="value" id="kpiTidak">-</div></div>
+      <div class="kpi blue"><div class="label">Cakupan Item SO</div><div class="value" id="kpiCakupan" style="font-size:19px;padding-top:6px">-</div></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <p class="info-line">Total qty SO: <b id="kpiQtySO">-</b> &nbsp;|&nbsp; Total qty sistem di bin yang di-SO: <b id="kpiQtySistem">-</b></p>
+    </div>
+
+    <div class="card">
+      <h2>Ringkasan per Lokasi / Bin</h2>
+      <div class="table-wrap" style="max-height:none">
+        <table>
+          <thead><tr><th>Lokasi / Bin</th><th class="num">Baris</th><th class="num">Cocok</th><th class="num">Lebih</th><th class="num">Kurang</th><th class="num">Tdk Ditemukan</th><th class="num">Qty SO</th><th class="num">Qty Sistem</th></tr></thead>
+          <tbody id="byLocation"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Daftar Sesi SO</h2>
+      <div class="table-wrap" style="max-height:320px">
+        <table>
+          <thead><tr><th>Tgl SO</th><th>Waktu Upload</th><th>File</th><th>Lokasi</th><th>Inspector</th><th class="num">Baris</th><th class="num">Cocok</th><th class="num">Lebih</th><th class="num">Kurang</th><th class="num">Tdk Ditemukan</th><th>Status Simpan</th></tr></thead>
+          <tbody id="sessionBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Tabel Detail Perbandingan</h2>
+      <div class="filters">
+        <select id="filterStatus">
+          <option value="">Semua status</option>
+          <option value="COCOK">COCOK</option>
+          <option value="LEBIH">LEBIH</option>
+          <option value="KURANG">KURANG</option>
+          <option value="TIDAK ADA DI BIN">TIDAK ADA DI BIN</option>
+          <option value="ITEM TIDAK ADA">ITEM TIDAK ADA</option>
+        </select>
+        <select id="filterLocation"><option value="">Semua lokasi</option></select>
+        <input type="search" id="search" placeholder="Cari Item No., deskripsi, atau barcode...">
+        <button id="exportBtn" type="button">Export CSV</button>
+      </div>
+      <p class="info-line" id="rowCount"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Item No.</th><th>Deskripsi</th><th>Barcode</th><th>Lokasi</th><th>Inspector</th><th>File SO</th><th class="num">Qty SO</th><th class="num">Qty Sistem di Bin</th><th class="num">Selisih</th><th>Status</th><th class="num">Qty Sistem Total</th><th>UoM Sistem</th></tr></thead>
+          <tbody id="detailBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Cara Membaca Hasil</h2>
+    <ul class="note">
+      <li><b>COCOK</b> — qty hasil SO sama dengan qty sistem di bin itu.</li>
+      <li><b>LEBIH</b> — qty SO lebih besar dari sistem (fisik lebih banyak).</li>
+      <li><b>KURANG</b> — qty SO lebih kecil dari sistem (fisik lebih sedikit).</li>
+      <li><b>TIDAK ADA DI BIN</b> — item ada di stock, tetapi tidak tercatat di bin yang di-SO-kan (mungkin tersimpan di bin lain).</li>
+      <li><b>ITEM TIDAK ADA</b> — item tidak ditemukan sama sekali di file stock.</li>
+      <li>Kunci pencocokan: <b>ProductName di CSV = Item No. di stock</b> (awalan huruf C di depan kode dibuang, contoh C400110377 → 400110377) dan <b>Location di CSV = Bin Code di stock</b>. Barcode tidak dipakai sebagai kunci.</li>
+      <li>Kolom <b>Qty Sistem Total</b> menunjukkan total qty item tersebut di semua bin — berguna bila satu item tersebar di banyak bin.</li>
+      <li>Kolom SellingPrice di CSV tidak dipakai untuk nilai rupiah karena isinya hampir semua 1.</li>
+      <li>File mentah (xlsx/csv) tidak disimpan utuh — yang disimpan adalah baseline terkompresi dan hasil perbandingan per sesi beserta metadata (nama file, tanggal SO, waktu upload, lokasi, inspector).</li>
+    </ul>
+  </div>
+</main>
+<footer>Dashboard SO — perhitungan di browser, hasil tersimpan di Supabase.</footer>
+<script src="app.js"></script>
+</body>
+</html>

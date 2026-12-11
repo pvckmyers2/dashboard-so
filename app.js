@@ -1,0 +1,628 @@
+/* Dashboard SO — Stock Opname vs Stock Sistem (model: 1 baseline + N sesi SO per hari)
+ * Semua perhitungan di sisi klien. File mentah TIDAK diunggah utuh ke server.
+ * Yang disimpan di Supabase:
+ *  - Baseline stock (sekali upload) sebagai JSON terkompresi di tabel so_stores (key='baseline').
+ *  - Setiap file SO menjadi 1 sesi di so_sessions + hasil per baris di so_results (append, bukan replace).
+ * Kunci join: ProductName SO (buang satu awalan huruf C bila sisanya diawali angka)
+ *   = Item No. di stock. Location SO = Bin Code di stock. Barcode TIDAK dipakai sebagai kunci.
+ */
+(function (global) {
+  'use strict';
+
+  function normStr(v) { return String(v == null ? '' : v).trim(); }
+  function normKey(v) { return normStr(v).toUpperCase(); }
+
+  // "C400110377" -> "400110377". Hanya buang satu C di depan bila sisanya diawali angka.
+  function normalizeItemNo(raw) {
+    var s = normStr(raw).toUpperCase();
+    if (s.length > 1 && s.charAt(0) === 'C' && s.charAt(1) >= '0' && s.charAt(1) <= '9') s = s.slice(1);
+    return s;
+  }
+
+  function parseQty(v) {
+    if (v == null || v === '') return 0;
+    if (typeof v === 'number') return isFinite(v) ? v : 0;
+    var s = String(v).trim().replace(/\s/g, '');
+    if (s.indexOf('.') === -1 && s.indexOf(',') !== -1) s = s.replace(',', '.');
+    s = s.replace(/,/g, '');
+    var n = parseFloat(s);
+    return isFinite(n) ? n : 0;
+  }
+
+  // Parser CSV sederhana: dukung tanda kutip ganda dan CRLF.
+  function parseCSV(text) {
+    var rows = [], row = [], cur = '', inQuotes = false, i, ch;
+    text = String(text == null ? '' : text).replace(/^\uFEFF/, '');
+    for (i = 0; i < text.length; i++) {
+      ch = text[i];
+      if (inQuotes) {
+        if (ch === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else inQuotes = false; }
+        else cur += ch;
+      } else if (ch === '"') inQuotes = true;
+      else if (ch === ',') { row.push(cur); cur = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        row.push(cur); cur = ''; rows.push(row); row = [];
+      } else cur += ch;
+    }
+    if (cur !== '' || row.length > 0) { row.push(cur); rows.push(row); }
+    while (rows.length && rows[rows.length - 1].every(function (c) { return normStr(c) === ''; })) rows.pop();
+    if (!rows.length) return [];
+    var header = rows[0].map(function (h) { return normStr(h).toLowerCase(); });
+    function col(name) { for (var k = 0; k < header.length; k++) if (header[k] === name) return k; return -1; }
+    var iBarcode = col('barcode'), iProd = col('productname'), iInsp = col('inspector'),
+        iLoc = col('location'), iQty = col('quantity'), iUom = col('uom');
+    if (iProd === -1 || iLoc === -1 || iQty === -1) return [];
+    var out = [];
+    for (var r = 1; r < rows.length; r++) {
+      var cells = rows[r];
+      if (cells.every(function (c) { return normStr(c) === ''; })) continue;
+      out.push({
+        barcode: iBarcode >= 0 ? normStr(cells[iBarcode]) : '',
+        productName: normStr(cells[iProd]),
+        inspector: iInsp >= 0 ? normStr(cells[iInsp]) : '',
+        location: normStr(cells[iLoc]),
+        quantity: parseQty(cells[iQty]),
+        uom: iUom >= 0 ? normStr(cells[iUom]) : ''
+      });
+    }
+    return out;
+  }
+
+  // Tanggal SO dari nama file PIyyyymmdd... (contoh PI20261116014 -> 2026-11-16).
+  // Bila tidak bisa diparse, pakai tanggal upload.
+  function parseSoDate(fileName, fallbackDate) {
+    var m = /PI(\d{4})(\d{2})(\d{2})/i.exec(fileName || '');
+    if (m) return m[1] + '-' + m[2] + '-' + m[3];
+    return fallbackDate || new Date().toISOString().slice(0, 10);
+  }
+
+  function todayLocal() {
+    var d = new Date();
+    var m = '' + (d.getMonth() + 1), day = '' + d.getDate();
+    return d.getFullYear() + '-' + (m.length < 2 ? '0' + m : m) + '-' + (day.length < 2 ? '0' + day : day);
+  }
+
+  // rows: array-of-arrays dari SheetJS (header: 1) lembar pertama file stock.
+  function buildStockIndex(rows) {
+    var headerIdx = -1, header = null;
+    for (var r = 0; r < rows.length; r++) {
+      var names = (rows[r] || []).map(function (c) { return normStr(c).toLowerCase(); });
+      if (names.indexOf('item no.') !== -1) { headerIdx = r; header = names; break; }
+    }
+    if (headerIdx === -1) return { error: 'Kolom "Item No." tidak ditemukan di file stock.', byBin: {}, byItem: {}, totalRows: 0, distinctItems: 0, distinctBins: 0, totalQty: 0, compactRows: [] };
+    function col(name) { for (var k = 0; k < header.length; k++) if (header[k] === name) return k; return -1; }
+    var iItem = col('item no.'), iDesc = col('description'), iQty = col('quantity'),
+        iBin = col('bin code'), iUom = col('unit of measure code');
+    var byBin = {}, byItem = {}, totalQty = 0, dataRows = 0, compactRows = [];
+    var bins = {}, descs = {}, uoms = {};
+    for (var i = headerIdx + 1; i < rows.length; i++) {
+      var cells = rows[i] || [];
+      var item = normalizeItemNo(cells[iItem]);
+      if (!item) continue;
+      var bin = normKey(cells[iBin]);
+      var qty = parseQty(cells[iQty]);
+      var desc = iDesc >= 0 ? normStr(cells[iDesc]) : '';
+      var uom = iUom >= 0 ? normStr(cells[iUom]) : '';
+      dataRows++; totalQty += qty; bins[bin] = true;
+      if (desc) descs[item] = desc;
+      if (uom) uoms[item] = uom;
+      compactRows.push([item, bin, qty, desc, uom]);
+      var key = item + '|' + bin;
+      byBin[key] = (byBin[key] || 0) + qty;
+      if (!byItem[item]) byItem[item] = { total: 0 };
+      byItem[item].total += qty;
+    }
+    Object.keys(byItem).forEach(function (it) { byItem[it].description = descs[it] || ''; byItem[it].uom = uoms[it] || ''; });
+    return { byBin: byBin, byItem: byItem, totalRows: dataRows, distinctItems: Object.keys(byItem).length,
+      distinctBins: Object.keys(bins).length, totalQty: totalQty, compactRows: compactRows };
+  }
+
+  // Bangun ulang index dari compactRows hasil simpan ([item, bin, qty, desc, uom]).
+  function buildStockIndexFromCompact(compactRows) {
+    var byBin = {}, byItem = {}, totalQty = 0, bins = {}, descs = {}, uoms = {};
+    (compactRows || []).forEach(function (c) {
+      var item = c[0], bin = c[1], qty = +c[2] || 0;
+      totalQty += qty; bins[bin] = true;
+      if (c[3]) descs[item] = c[3];
+      if (c[4]) uoms[item] = c[4];
+      byBin[item + '|' + bin] = (byBin[item + '|' + bin] || 0) + qty;
+      if (!byItem[item]) byItem[item] = { total: 0 };
+      byItem[item].total += qty;
+    });
+    Object.keys(byItem).forEach(function (it) { byItem[it].description = descs[it] || ''; byItem[it].uom = uoms[it] || ''; });
+    return { byBin: byBin, byItem: byItem, totalRows: compactRows.length, distinctItems: Object.keys(byItem).length,
+      distinctBins: Object.keys(bins).length, totalQty: totalQty, compactRows: compactRows };
+  }
+
+  // soRows: [{barcode, productName, inspector, location, quantity, uom, file}]
+  // Mengembalikan { session, results } — session berisi ringkasan, results berisi baris detail.
+  function compareSession(stock, soRows, fileName, uploadedAtISO) {
+    var uploadedAt = uploadedAtISO || new Date().toISOString();
+    var soDate = parseSoDate(fileName, uploadedAt.slice(0, 10));
+    var inspector = '', location = '';
+    soRows.forEach(function (r) { if (!inspector && r.inspector) inspector = r.inspector; if (!location && r.location) location = r.location; });
+    var results = soRows.map(function (so) {
+      var item = normalizeItemNo(so.productName);
+      var bin = normKey(so.location);
+      var inStock = Object.prototype.hasOwnProperty.call(stock.byItem, item);
+      var sysBin = inStock ? stock.byBin[item + '|' + bin] : undefined;
+      var sysTotal = inStock ? stock.byItem[item].total : 0;
+      var status, diff = null;
+      if (!inStock) status = 'ITEM TIDAK ADA';
+      else if (sysBin === undefined) status = 'TIDAK ADA DI BIN';
+      else { diff = so.quantity - sysBin; status = diff === 0 ? 'COCOK' : (diff > 0 ? 'LEBIH' : 'KURANG'); }
+      return {
+        item: item, description: inStock ? (stock.byItem[item].description || '') : '',
+        uomSistem: inStock ? (stock.byItem[item].uom || '') : '',
+        barcode: so.barcode, productNameAsli: so.productName, inspector: so.inspector,
+        location: normStr(so.location), file: fileName, qtySO: so.quantity, uomSO: so.uom,
+        qtySistemBin: sysBin === undefined ? null : sysBin, qtySistemTotal: sysTotal,
+        selisih: diff, status: status
+      };
+    });
+    var s = computeSummary(results, stock);
+    var session = {
+      fileName: fileName, soDate: soDate, uploadedAt: uploadedAt, inspector: inspector, location: location,
+      rowCount: results.length, cocok: s.cocok, lebih: s.lebih, kurang: s.kurang,
+      tidakAdaDiBin: s.tidakAdaDiBin, itemTidakAda: s.itemTidakAda,
+      totalQtySO: s.totalQtySO, totalQtySistemBin: s.totalQtySistemBin
+    };
+    return { session: session, results: results };
+  }
+
+  function computeSummary(results, stock) {
+    var s = { total: results.length, cocok: 0, lebih: 0, kurang: 0, tidakAdaDiBin: 0, itemTidakAda: 0, totalQtySO: 0, totalQtySistemBin: 0, distinctSOItems: 0 };
+    var items = {};
+    results.forEach(function (r) {
+      items[r.item] = true;
+      s.totalQtySO += r.qtySO;
+      if (r.qtySistemBin != null) s.totalQtySistemBin += r.qtySistemBin;
+      if (r.status === 'COCOK') s.cocok++;
+      else if (r.status === 'LEBIH') s.lebih++;
+      else if (r.status === 'KURANG') s.kurang++;
+      else if (r.status === 'TIDAK ADA DI BIN') s.tidakAdaDiBin++;
+      else if (r.status === 'ITEM TIDAK ADA') s.itemTidakAda++;
+    });
+    s.tidakDitemukan = s.tidakAdaDiBin + s.itemTidakAda;
+    s.distinctSOItems = Object.keys(items).length;
+    s.stockDistinctItems = stock ? stock.distinctItems : 0;
+    s.cakupanPersen = s.stockDistinctItems ? (s.distinctSOItems / s.stockDistinctItems * 100) : 0;
+    return s;
+  }
+
+  function groupBy(results, keyFn) {
+    var groups = {};
+    results.forEach(function (r) {
+      var k = keyFn(r) || '(kosong)';
+      if (!groups[k]) groups[k] = { nama: k, total: 0, cocok: 0, lebih: 0, kurang: 0, tidakDitemukan: 0, qtySO: 0, qtySistemBin: 0 };
+      var g = groups[k];
+      g.total++; g.qtySO += r.qtySO;
+      if (r.qtySistemBin != null) g.qtySistemBin += r.qtySistemBin;
+      if (r.status === 'COCOK') g.cocok++;
+      else if (r.status === 'LEBIH') g.lebih++;
+      else if (r.status === 'KURANG') g.kurang++;
+      else g.tidakDitemukan++;
+    });
+    return Object.keys(groups).sort().map(function (k) { return groups[k]; });
+  }
+
+  function fmt(n) { if (n == null) return '-'; return Number(n).toLocaleString('id-ID'); }
+  function fmtDate(iso) {
+    if (!iso) return '-';
+    var p = String(iso).slice(0, 10).split('-');
+    return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : iso;
+  }
+  function fmtDateTime(iso) {
+    if (!iso) return '-';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    function z(n) { return (n < 10 ? '0' : '') + n; }
+    return z(d.getDate()) + '/' + z(d.getMonth() + 1) + '/' + d.getFullYear() + ' ' + z(d.getHours()) + ':' + z(d.getMinutes());
+  }
+
+  var api = {
+    normalizeItemNo: normalizeItemNo, parseCSV: parseCSV, parseQty: parseQty, parseSoDate: parseSoDate,
+    todayLocal: todayLocal, buildStockIndex: buildStockIndex, buildStockIndexFromCompact: buildStockIndexFromCompact,
+    compareSession: compareSession, computeSummary: computeSummary, groupBy: groupBy,
+    fmt: fmt, fmtDate: fmtDate, fmtDateTime: fmtDateTime, normStr: normStr
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  global.DashboardSO = api;
+
+  // ---------- DOM + Supabase wiring (browser only) ----------
+  if (typeof document === 'undefined') return;
+
+  var stockIndex = null, baselineMeta = null;
+  var sessions = [];   // [{id, fileName, soDate, uploadedAt, inspector, location, rowCount, cocok, lebih, kurang, tidakAdaDiBin, itemTidakAda, totalQtySO, totalQtySistemBin, saved}]
+  var allResults = []; // hasil semua sesi, masing-masing punya sessionId
+  var sb = null, sbReady = false, sbError = '';
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+  function showStatus(msg, isError) {
+    var s = $('status');
+    s.textContent = msg;
+    s.className = 'status ' + (isError ? 'error' : 'ok');
+    s.style.display = msg ? 'block' : 'none';
+  }
+  function showSbStatus() {
+    var e = $('sbStatus');
+    if (sbReady) { e.textContent = 'Terhubung ke Supabase — sesi SO tersimpan dan tampil lagi besok.'; e.className = 'sb-status ok'; }
+    else { e.textContent = 'Supabase belum terhubung' + (sbError ? ': ' + sbError : '') + '. Data tetap tampil di sesi ini, tetapi tidak tersimpan. Jalankan supabase/schema.sql di Supabase SQL Editor (lihat README).'; e.className = 'sb-status error'; }
+  }
+
+  function initSupabase() {
+    try {
+      var cfg = global.SO_CONFIG;
+      if (!cfg || !cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY || !global.supabase) { sbError = 'konfigurasi Supabase tidak ditemukan'; showSbStatus(); return; }
+      sb = global.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+      // Uji baca: tabel so_sessions harus ada
+      sb.from('so_sessions').select('id', { count: 'exact', head: true }).then(function (res) {
+        if (res.error) { sbError = res.error.message; showSbStatus(); return; }
+        sbReady = true; showSbStatus(); loadFromSupabase();
+      }).catch(function (err) { sbError = err.message; showSbStatus(); });
+    } catch (err) { sbError = err.message; showSbStatus(); }
+  }
+
+  function loadFromSupabase() {
+    if (!sbReady) return;
+    sb.from('so_stores').select('*').eq('key', 'baseline').maybeSingle().then(function (res) {
+      if (res.error || !res.data) return;
+      baselineMeta = { fileName: res.data.file_name, uploadedAt: res.data.updated_at, totalRows: res.data.total_rows };
+      decompressBaseline(res.data.data_b64, res.data.compressed).then(function (compactRows) {
+        stockIndex = buildStockIndexFromCompact(compactRows);
+        $('stockFileName').textContent = baselineMeta.fileName + ' (tersimpan ' + fmtDateTime(baselineMeta.uploadedAt) + ')';
+        renderBaselineInfo();
+        refresh();
+      }).catch(function () { showStatus('Baseline tersimpan tetapi gagal dibaca kembali.', true); });
+    });
+    sb.from('so_sessions').select('*').order('uploaded_at', { ascending: false }).limit(500).then(function (res) {
+      if (res.error || !res.data || !res.data.length) { refresh(); return; }
+      sessions = res.data.map(function (r) {
+        return { id: r.id, fileName: r.file_name, soDate: r.so_date, uploadedAt: r.uploaded_at,
+          inspector: r.inspector, location: r.location, rowCount: r.row_count, cocok: r.cocok, lebih: r.lebih,
+          kurang: r.kurang, tidakAdaDiBin: r.tidak_ada_di_bin, itemTidakAda: r.item_tidak_ada,
+          totalQtySO: r.total_qty_so, totalQtySistemBin: r.total_qty_sistem, saved: true };
+      });
+      var ids = sessions.map(function (s) { return s.id; });
+      sb.from('so_results').select('*').in('session_id', ids).limit(10000).then(function (rr) {
+        if (!rr.error && rr.data) {
+          allResults = rr.data.map(function (r) {
+            return { sessionId: r.session_id, item: r.item_no, description: r.description || '', uomSistem: r.uom_sistem || '',
+              barcode: r.barcode || '', productNameAsli: r.item_no, inspector: r.inspector || '', location: r.location,
+              file: r.file_name, qtySO: r.qty_so, uomSO: '', qtySistemBin: r.qty_sistem_bin, qtySistemTotal: r.qty_sistem_total,
+              selisih: r.selisih, status: r.status };
+          });
+        }
+        refresh();
+      });
+    });
+  }
+
+  function compressBaseline(compactRows) {
+    var json = JSON.stringify(compactRows);
+    if (typeof CompressionStream !== 'undefined') {
+      var stream = new Blob([json], { type: 'application/json' }).stream().pipeThrough(new CompressionStream('gzip'));
+      return new Response(stream).arrayBuffer().then(function (buf) {
+        var bytes = new Uint8Array(buf), bin = '';
+        for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return { b64: btoa(bin), compressed: true };
+      });
+    }
+    return Promise.resolve({ b64: btoa(unescape(encodeURIComponent(json))), compressed: false });
+  }
+
+  function decompressBaseline(b64, compressed) {
+    var bin = atob(b64);
+    if (!compressed) return Promise.resolve(JSON.parse(decodeURIComponent(escape(bin))));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    var stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).text().then(function (t) { return JSON.parse(t); });
+  }
+
+  function saveBaseline(fileName, idx) {
+    if (!sbReady) return Promise.resolve(false);
+    return compressBaseline(idx.compactRows).then(function (packed) {
+      return sb.from('so_stores').upsert({
+        key: 'baseline', file_name: fileName, data_b64: packed.b64, compressed: packed.compressed,
+        total_rows: idx.totalRows, distinct_items: idx.distinctItems, distinct_bins: idx.distinctBins,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'key' });
+    }).then(function (res) { return !res.error; }).catch(function () { return false; });
+  }
+
+  function newId() {
+    if (global.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 's-' + Date.now() + '-' + Math.floor(Math.random() * 1e9);
+  }
+
+  function saveSession(session, results) {
+    if (!sbReady) return Promise.resolve(false);
+    var payload = {
+      id: session.id, file_name: session.fileName, so_date: session.soDate, uploaded_at: session.uploadedAt,
+      inspector: session.inspector, location: session.location, row_count: session.rowCount,
+      cocok: session.cocok, lebih: session.lebih, kurang: session.kurang,
+      tidak_ada_di_bin: session.tidakAdaDiBin, item_tidak_ada: session.itemTidakAda,
+      total_qty_so: session.totalQtySO, total_qty_sistem: session.totalQtySistemBin
+    };
+    return sb.from('so_sessions').upsert(payload, { onConflict: 'id' }).then(function (res) {
+      if (res.error) throw new Error(res.error.message);
+      return sb.from('so_results').delete().eq('session_id', session.id);
+    }).then(function (res) {
+      if (res.error) throw new Error(res.error.message);
+      var rows = results.map(function (r) {
+        return { session_id: session.id, item_no: r.item, description: r.description, barcode: r.barcode,
+          location: r.location, inspector: r.inspector, file_name: r.file, qty_so: r.qtySO,
+          qty_sistem_bin: r.qtySistemBin, selisih: r.selisih, status: r.status,
+          qty_sistem_total: r.qtySistemTotal, uom_sistem: r.uomSistem };
+      });
+      var chunks = [];
+      for (var i = 0; i < rows.length; i += 200) chunks.push(rows.slice(i, i + 200));
+      var chain = Promise.resolve();
+      chunks.forEach(function (c) {
+        chain = chain.then(function () { return sb.from('so_results').insert(c); }).then(function (r) {
+          if (r.error) throw new Error(r.error.message);
+        });
+      });
+      return chain;
+    }).then(function () { return true; }).catch(function (err) { session.saveError = err.message; return false; });
+  }
+
+  // ---------- Render ----------
+  function selectedDate() { return $('filterDate').value; }
+  function selectedSessionId() { return $('filterSession').value; }
+
+  function sessionsForSummary() {
+    var d = selectedDate(), sid = selectedSessionId();
+    return sessions.filter(function (s) {
+      if (d && s.soDate !== d) return false;
+      if (sid && s.id !== sid) return false;
+      return true;
+    });
+  }
+  function resultsForSummary() {
+    var ids = {};
+    sessionsForSummary().forEach(function (s) { ids[s.id] = true; });
+    return allResults.filter(function (r) { return ids[r.sessionId]; });
+  }
+
+  function renderBaselineInfo() {
+    if (!stockIndex) { $('baselineInfo').textContent = 'Baseline belum di-upload. Upload file item bin location (.xlsx) sekali sebagai acuan.'; return; }
+    $('baselineInfo').textContent = 'Baseline: ' + (baselineMeta ? baselineMeta.fileName : '') + ' — ' +
+      fmt(stockIndex.totalRows) + ' baris, ' + fmt(stockIndex.distinctItems) + ' item unik, ' +
+      fmt(stockIndex.distinctBins) + ' bin, total qty sistem ' + fmt(stockIndex.totalQty) + '.';
+  }
+
+  function renderDateSessionFilters() {
+    var dateSel = $('filterDate'), sessSel = $('filterSession');
+    var curD = dateSel.value, curS = sessSel.value;
+    var dates = [];
+    sessions.forEach(function (s) { if (dates.indexOf(s.soDate) === -1) dates.push(s.soDate); });
+    dates.sort().reverse();
+    dateSel.innerHTML = '<option value="">Semua tanggal</option>';
+    dates.forEach(function (d) { var o = document.createElement('option'); o.value = d; o.textContent = fmtDate(d); dateSel.appendChild(o); });
+    // Default: semua tanggal (ringkasan gabungan). User yang mempersempit ke satu tanggal.
+    if (curD && dates.indexOf(curD) !== -1) dateSel.value = curD;
+    else dateSel.value = '';
+    var list = sessions.filter(function (s) { var d = dateSel.value; return !d || s.soDate === d; });
+    sessSel.innerHTML = '<option value="">Semua sesi tanggal ini</option>';
+    list.forEach(function (s) {
+      var o = document.createElement('option'); o.value = s.id;
+      o.textContent = s.fileName + ' — ' + fmtDateTime(s.uploadedAt);
+      sessSel.appendChild(o);
+    });
+    if (curS && list.some(function (s) { return s.id === curS; })) sessSel.value = curS;
+  }
+
+  function refresh() {
+    renderBaselineInfo();
+    renderDateSessionFilters();
+    var res = resultsForSummary();
+    var sum = computeSummary(res, stockIndex);
+    $('kpiTotal').textContent = fmt(sum.total);
+    $('kpiCocok').textContent = fmt(sum.cocok);
+    $('kpiLebih').textContent = fmt(sum.lebih);
+    $('kpiKurang').textContent = fmt(sum.kurang);
+    $('kpiTidak').textContent = fmt(sum.tidakDitemukan);
+    $('kpiCakupan').textContent = fmt(sum.distinctSOItems) + ' / ' + fmt(sum.stockDistinctItems) + ' item (' + sum.cakupanPersen.toFixed(1).replace('.', ',') + '%)';
+    $('kpiQtySO').textContent = fmt(sum.totalQtySO);
+    $('kpiQtySistem').textContent = fmt(sum.totalQtySistemBin);
+    $('summaryScope').textContent = 'Ringkasan gabungan untuk: ' + (selectedDate() ? 'tanggal SO ' + fmtDate(selectedDate()) : 'semua tanggal') +
+      (selectedSessionId() ? ' — 1 sesi terpilih' : ' — ' + sessionsForSummary().length + ' sesi');
+    renderGroupTable($('byLocation'), groupBy(res, function (r) { return r.location; }), 'Lokasi / Bin');
+    renderSessionTable();
+    renderTable(res);
+    $('results').style.display = (stockIndex || sessions.length) ? 'block' : 'none';
+  }
+
+  function renderGroupTable(tbody, groups, labelCol) {
+    tbody.innerHTML = '';
+    tbody.parentElement.querySelector('thead tr').children[0].textContent = labelCol;
+    groups.forEach(function (g) {
+      var tr = document.createElement('tr');
+      [g.nama, g.total, g.cocok, g.lebih, g.kurang, g.tidakDitemukan, g.qtySO, g.qtySistemBin].forEach(function (v, i) {
+        var td = document.createElement('td');
+        td.textContent = i === 0 ? v : fmt(v);
+        if (i > 0) td.className = 'num';
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    });
+    if (!groups.length) {
+      var tr0 = document.createElement('tr');
+      var td0 = document.createElement('td'); td0.colSpan = 8; td0.textContent = 'Belum ada data untuk filter ini.';
+      tr0.appendChild(td0); tbody.appendChild(tr0);
+    }
+  }
+
+  function renderSessionTable() {
+    var tbody = $('sessionBody');
+    tbody.innerHTML = '';
+    var list = sessionsForSummary().slice().sort(function (a, b) { return b.uploadedAt.localeCompare(a.uploadedAt); });
+    list.forEach(function (s) {
+      var tr = document.createElement('tr');
+      function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
+      td(fmtDate(s.soDate));
+      td(fmtDateTime(s.uploadedAt));
+      td(s.fileName);
+      td(s.location || '-');
+      td(s.inspector || '-');
+      td(fmt(s.rowCount), 'num');
+      td(fmt(s.cocok), 'num'); td(fmt(s.lebih), 'num'); td(fmt(s.kurang), 'num');
+      td(fmt(s.tidakAdaDiBin + s.itemTidakAda), 'num');
+      var tdS = document.createElement('td');
+      if (s.saved) { tdS.appendChild(el('span', 'badge cocok', 'TERSIMPAN')); }
+      else {
+        tdS.appendChild(el('span', 'badge kurang', 'BELUM TERSIMPAN'));
+        var b = el('button', 'mini', 'Coba lagi');
+        b.addEventListener('click', function () { retrySave(s); });
+        tdS.appendChild(document.createTextNode(' ')); tdS.appendChild(b);
+      }
+      tr.appendChild(tdS);
+      tbody.appendChild(tr);
+    });
+    if (!list.length) {
+      var tr0 = document.createElement('tr');
+      var td0 = document.createElement('td'); td0.colSpan = 11; td0.textContent = 'Belum ada sesi SO untuk filter ini.';
+      tr0.appendChild(td0); tbody.appendChild(tr0);
+    }
+  }
+
+  function statusClass(s) { return 'badge ' + s.toLowerCase().replace(/ /g, '-'); }
+
+  function renderTable(baseRes) {
+    var locSel = $('filterLocation');
+    var curLoc = locSel.value;
+    var locs = [];
+    baseRes.forEach(function (r) { if (locs.indexOf(r.location) === -1) locs.push(r.location); });
+    locs.sort();
+    locSel.innerHTML = '<option value="">Semua lokasi</option>';
+    locs.forEach(function (l) { var o = document.createElement('option'); o.value = l; o.textContent = l; locSel.appendChild(o); });
+    locSel.value = curLoc;
+    var st = $('filterStatus').value, q = normStr($('search').value).toLowerCase();
+    var list = baseRes.filter(function (r) {
+      if (st && r.status !== st) return false;
+      if (curLoc && r.location !== curLoc) return false;
+      if (q && (r.item.toLowerCase().indexOf(q) === -1 && r.description.toLowerCase().indexOf(q) === -1 && r.barcode.indexOf(q) === -1)) return false;
+      return true;
+    });
+    $('rowCount').textContent = 'Menampilkan ' + fmt(list.length) + ' dari ' + fmt(baseRes.length) + ' baris (filter tanggal/sesi di atas, ditambah filter di sini).';
+    var tbody = $('detailBody');
+    tbody.innerHTML = '';
+    list.forEach(function (r) {
+      var tr = document.createElement('tr');
+      function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
+      td(r.item); td(r.description || '-'); td(r.barcode || '-'); td(r.location); td(r.inspector || '-'); td(r.file || '-');
+      td(fmt(r.qtySO), 'num');
+      td(r.qtySistemBin == null ? '-' : fmt(r.qtySistemBin), 'num');
+      td(r.selisih == null ? '-' : (r.selisih > 0 ? '+' : '') + fmt(r.selisih), 'num');
+      var tdS = document.createElement('td'); tdS.appendChild(el('span', statusClass(r.status), r.status)); tr.appendChild(tdS);
+      td(fmt(r.qtySistemTotal), 'num');
+      td(r.uomSistem || '-');
+      tbody.appendChild(tr);
+    });
+  }
+
+  function retrySave(session) {
+    var res = allResults.filter(function (r) { return r.sessionId === session.id; });
+    saveSession(session, res).then(function (ok) {
+      session.saved = ok;
+      if (ok) showStatus('Sesi ' + session.fileName + ' berhasil disimpan ke Supabase.', false);
+      else showStatus('Masih gagal menyimpan ' + session.fileName + ': ' + (session.saveError || 'periksa koneksi Supabase.'), true);
+      refresh();
+    });
+  }
+
+  function exportCSV() {
+    var res = resultsForSummary();
+    if (!res.length) return;
+    var head = ['Item No.', 'Deskripsi', 'Barcode', 'Lokasi/Bin', 'Inspector', 'File SO', 'Tanggal SO', 'Qty SO', 'Qty Sistem di Bin', 'Selisih', 'Status', 'Qty Sistem Total Semua Bin', 'UoM Sistem'];
+    function esc(v) { var s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+    var lines = [head.map(esc).join(',')];
+    res.forEach(function (r) {
+      var sess = sessions.filter(function (s) { return s.id === r.sessionId; })[0];
+      lines.push([r.item, r.description, r.barcode, r.location, r.inspector, r.file, sess ? sess.soDate : '',
+        r.qtySO, r.qtySistemBin == null ? '' : r.qtySistemBin, r.selisih == null ? '' : r.selisih, r.status,
+        r.qtySistemTotal, r.uomSistem].map(esc).join(','));
+    });
+    var blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'hasil-stock-opname.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  function onStockFile(file) {
+    if (!file) return;
+    if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); return; }
+    var reader = new FileReader();
+    reader.onload = function (e) {
+      try {
+        var wb = XLSX.read(e.target.result, { type: 'array' });
+        var ws = wb.Sheets[wb.SheetNames[0]];
+        var rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+        var idx = buildStockIndex(rows);
+        if (idx.error) { showStatus(idx.error, true); return; }
+        stockIndex = idx;
+        baselineMeta = { fileName: file.name, uploadedAt: new Date().toISOString(), totalRows: idx.totalRows };
+        $('stockFileName').textContent = file.name;
+        renderBaselineInfo();
+        showStatus('Baseline dimuat: ' + fmt(idx.totalRows) + ' baris, ' + fmt(idx.distinctItems) + ' item, ' + fmt(idx.distinctBins) + ' bin. Menyimpan baseline ke Supabase...', false);
+        saveBaseline(file.name, idx).then(function (ok) {
+          if (ok) showStatus('Baseline tersimpan di Supabase. Sekarang upload file CSV hasil SO — tiap file langsung masuk sebagai 1 sesi.', false);
+          else showStatus('Baseline tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase (tabel so_stores belum ada / belum terhubung). Upload baseline ulang setelah schema.sql dijalankan.', true);
+          refresh();
+        });
+      } catch (err) { showStatus('Gagal membaca file stock: ' + err.message, true); }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function onSoFiles(files) {
+    if (!files || !files.length) return;
+    if (!stockIndex) { showStatus('Upload file baseline stock (.xlsx) dulu — hasil SO tidak bisa dibandingkan tanpa acuan stock.', true); return; }
+    Array.prototype.forEach.call(files, function (file) {
+      var reader = new FileReader();
+      reader.onload = function (e) {
+        var parsed = parseCSV(e.target.result);
+        if (!parsed.length) { showStatus(file.name + ': tidak ada baris yang bisa dibaca (periksa header Barcode, ProductName, Inspector, Location, Quantity).', true); return; }
+        var out = compareSession(stockIndex, parsed, file.name);
+        var session = out.session;
+        session.id = newId(); session.saved = false;
+        $('soFileName').textContent = file.name + ' (' + out.results.length + ' baris)';
+        // Upload ulang file yang sama di hari yang sama: ganti sesi lama itu (append per file, bukan duplikat)
+        var dup = sessions.filter(function (s) { return s.fileName === file.name; });
+        dup.forEach(function (d) {
+          sessions = sessions.filter(function (s) { return s.id !== d.id; });
+          allResults = allResults.filter(function (r) { return r.sessionId !== d.id; });
+        });
+        sessions.push(session);
+        out.results.forEach(function (r) { r.sessionId = session.id; allResults.push(r); });
+        refresh();
+        showStatus('Sesi ' + file.name + ' masuk (' + out.results.length + ' baris: ' + session.cocok + ' cocok, ' + session.lebih + ' lebih, ' + session.kurang + ' kurang). Menyimpan ke Supabase...', false);
+        saveSession(session, out.results).then(function (ok) {
+          session.saved = ok;
+          if (ok) showStatus('Sesi ' + file.name + ' tersimpan di Supabase dan tetap tampil besok.', false);
+          else showStatus('Sesi ' + file.name + ' tampil di halaman ini, tetapi GAGAL tersimpan: ' + (session.saveError || 'Supabase belum terhubung.') + ' Tekan "Coba lagi" di daftar sesi.', true);
+          refresh();
+        });
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    $('stockFile').addEventListener('change', function (e) { onStockFile(e.target.files[0]); });
+    $('soFiles').addEventListener('change', function (e) { onSoFiles(e.target.files); });
+    $('filterDate').addEventListener('change', refresh);
+    $('filterSession').addEventListener('change', refresh);
+    $('filterStatus').addEventListener('change', function () { renderTable(resultsForSummary()); });
+    $('filterLocation').addEventListener('change', function () { renderTable(resultsForSummary()); });
+    $('search').addEventListener('input', function () { renderTable(resultsForSummary()); });
+    $('exportBtn').addEventListener('click', exportCSV);
+    initSupabase();
+    refresh();
+  });
+})(typeof window !== 'undefined' ? window : globalThis);
