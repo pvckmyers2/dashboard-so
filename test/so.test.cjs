@@ -545,5 +545,10 @@ check('label 1 file', so.formatChosenFiles(['item_bin_location_mnh_111226_SENTUL
 check('label 2 file SO', so.formatChosenFiles(['PI20261117018-Rah-LT2.csv', 'PI20261116014-Rah-LT2.csv']), 'PI20261117018-Rah-LT2.csv, PI20261116014-Rah-LT2.csv — belum diproses, tekan tombol Proses');
 check('label tanpa file = kosong', so.formatChosenFiles([]), '');
 
+// 13. Buka/tutup kotak file stock (expand/minimize)
+console.log('== 13. Buka/tutup file stock ==');
+check('label saat terbuka', so.stockToggleLabel(false), '▾ Sembunyikan file stock');
+check('label saat tertutup', so.stockToggleLabel(true), '▸ Tampilkan file stock');
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);

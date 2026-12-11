@@ -78,8 +78,11 @@
 
   <div class="card">
     <h2>Upload File</h2>
+    <div class="filters">
+      <button id="toggleStockBtn" type="button">▾ Sembunyikan file stock</button>
+    </div>
     <div class="upload-grid">
-      <div class="upload-box">
+      <div class="upload-box stock-only">
         <label for="stockFileLyra">1a. Baseline Lyra (SENTUL)</label>
         <p>File <b>item bin location Lyra zone SENTUL</b> — berisi kolom Item No., Description, Quantity, Bin Code, dan Unit of Measure Code. Disimpan sebagai acuan, tidak perlu upload ulang besok.</p>
         <input type="file" id="stockFileLyra" accept=".xlsx,.xls">
@@ -87,7 +90,7 @@
         <p class="file-name" id="stockFileNameLyra">Belum ada baseline Lyra</p>
         <p class="info-line" id="baselineInfoLyra">Lyra: belum di-upload.</p>
       </div>
-      <div class="upload-box">
+      <div class="upload-box stock-only">
         <label for="stockFileMnh">1b. Baseline MNH (SENTUL)</label>
         <p>File <b>item bin location MNH zone SENTUL</b> — format kolom sama dengan Lyra (dibaca berdasarkan nama kolom, jadi urutan kolom boleh beda). Disimpan sebagai acuan, tidak perlu upload ulang besok.</p>
         <input type="file" id="stockFileMnh" accept=".xlsx,.xls">
@@ -95,21 +98,21 @@
         <p class="file-name" id="stockFileNameMnh">Belum ada baseline MNH</p>
         <p class="info-line" id="baselineInfoMnh">MNH: belum di-upload.</p>
       </div>
-      <div class="upload-box">
+      <div class="upload-box stock-only">
         <label for="zoneFileLyra">2a. Stock Zone Lyra (MODA/TATYA)</label>
         <p>File <b>item bin location Lyra zone MODA/TATYA</b> (.xlsx) — sumber ambilan baris LEBIH. File ditolak bila Zone Code-nya bukan MODA/TATYA.</p>
         <input type="file" id="zoneFileLyra" accept=".xlsx,.xls">
         <button id="processZoneLyra" type="button" disabled>Proses</button>
         <p class="file-name" id="zoneFileNameLyra">Belum ada file zone Lyra</p>
       </div>
-      <div class="upload-box">
+      <div class="upload-box stock-only">
         <label for="zoneFileMnh">2b. Stock Zone MNH (MODA/TATYA)</label>
         <p>File <b>item bin location MNH zone MODA/TATYA</b> (.xlsx) — sumber ambilan baris LEBIH. File ditolak bila Zone Code-nya bukan MODA/TATYA.</p>
         <input type="file" id="zoneFileMnh" accept=".xlsx,.xls">
         <button id="processZoneMnh" type="button" disabled>Proses</button>
         <p class="file-name" id="zoneFileNameMnh">Belum ada file zone MNH</p>
       </div>
-      <p class="info-line" style="grid-column: 1 / -1" id="zoneInfo">Zone: belum dimuat — keterangan LEBIH menampilkan "file zone belum dimuat".</p>
+      <p class="info-line stock-only" style="grid-column: 1 / -1" id="zoneInfo">Zone: belum dimuat — keterangan LEBIH menampilkan "file zone belum dimuat".</p>
       <div class="upload-box" style="grid-column: 1 / -1">
         <label for="soFiles">3. File hasil SO (.csv) — masuk berkali-kali</label>
         <p>File PI*.csv hasil Stock Opname — berisi kolom Barcode, ProductName, Inspector, Location, Quantity, UoM. Tiap file langsung dihitung dan disimpan sebagai 1 sesi.</p>

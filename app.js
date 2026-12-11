@@ -714,7 +714,7 @@
     compareSession: compareSession, computeSummary: computeSummary, groupBy: groupBy,
     filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
     paginateList: paginateList, textMatches: textMatches,
-    formatChosenFiles: formatChosenFiles,
+    formatChosenFiles: formatChosenFiles, stockToggleLabel: stockToggleLabel,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
     buildExportCSV: buildExportCSV,
     resetTableTargets: resetTableTargets, buildResetSummary: buildResetSummary,
@@ -1446,6 +1446,18 @@
     b.textContent = 'Proses';
   }
 
+  // Buka/tutup kotak file stock (baseline + zone) supaya tidak makan tempat.
+  // Standar: terbuka; pilihan pengguna bertahan selama halaman dibuka.
+  var stockCollapsed = false;
+  function stockToggleLabel(collapsed) {
+    return collapsed ? '▸ Tampilkan file stock' : '▾ Sembunyikan file stock';
+  }
+  function applyStockCollapse() {
+    var els = document.querySelectorAll('.stock-only');
+    for (var i = 0; i < els.length; i++) els[i].style.display = stockCollapsed ? 'none' : '';
+    $('toggleStockBtn').textContent = stockToggleLabel(stockCollapsed);
+  }
+
   function onZoneFile(file, pt, done) {
     if (!file) { if (done) done(); return; }
     if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); if (done) done(); return; }
@@ -1592,6 +1604,7 @@
       var b = $('processSo'); b.disabled = true; b.textContent = 'Memproses...';
       onSoFiles($('soFiles').files, function () { finishUpload('soFiles', 'processSo'); });
     });
+    $('toggleStockBtn').addEventListener('click', function () { stockCollapsed = !stockCollapsed; applyStockCollapse(); });
     $('filterDate').addEventListener('change', refresh);
     $('filterSession').addEventListener('change', refresh);
     $('filterStatus').addEventListener('change', function () { renderTable(resultsForSummary()); });
