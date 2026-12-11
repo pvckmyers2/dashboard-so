@@ -324,6 +324,58 @@
     return '\uFEFF' + lines.join('\r\n');
   }
 
+  // ---------- Reset / Hapus Semua Data ----------
+  // Urutan hapus: so_results dulu (mengacu ke so_sessions), lalu so_sessions,
+  // so_stores, so_exports. Filter memakai kolom yang tidak pernah NULL sehingga
+  // menghapus SEMUA baris tabel itu. TIDAK PERNAH menyentuh tabel fc_*.
+  var RESET_TABLES = [
+    { table: 'so_results', column: 'session_id' },
+    { table: 'so_sessions', column: 'id' },
+    { table: 'so_stores', column: 'key' },
+    { table: 'so_exports', column: 'batch_id' }
+  ];
+  function resetTableTargets() {
+    return RESET_TABLES.map(function (t) { return { table: t.table, column: t.column }; });
+  }
+
+  // Ringkasan data yang akan dihapus — dipakai untuk teks konfirmasi.
+  // state: {baseline: {totalRows, distinctItems} | null, sessions: [...],
+  //   resultCount, exportBatches: [...]}
+  function buildResetSummary(state) {
+    var s = state || {};
+    var sessions = s.sessions || [];
+    return {
+      baselineAda: !!s.baseline,
+      baselineBaris: s.baseline ? (s.baseline.totalRows || 0) : 0,
+      baselineItem: s.baseline ? (s.baseline.distinctItems || 0) : 0,
+      sesiCount: sessions.length,
+      hasilCount: s.resultCount || 0,
+      exportCount: (s.exportBatches || []).length
+    };
+  }
+
+  function resetConfirmText(summary) {
+    var lines = ['HAPUS SEMUA DATA DASHBOARD SO?', '',
+      'Yang akan dihapus:',
+      '- Baseline stock: ' + (summary.baselineAda ? ('ADA — ' + fmt(summary.baselineBaris) + ' baris, ' + fmt(summary.baselineItem) + ' item') : 'tidak ada'),
+      '- Sesi SO: ' + fmt(summary.sesiCount) + ' sesi',
+      '- Baris hasil SO: ' + fmt(summary.hasilCount) + ' baris',
+      '- Riwayat export: ' + fmt(summary.exportCount) + ' batch',
+      '',
+      'Tindakan ini TIDAK BISA DIBATALKAN. Setelah dihapus, dashboard kembali kosong dan harus upload ulang dari nol.',
+      'Lanjutkan hapus semua data?'];
+    return lines.join('\n');
+  }
+
+  // Apakah error Supabase ini berarti "tabel belum ada" (migrasi belum diterapkan)?
+  // Hanya untuk so_exports — tabel itu boleh belum ada, perlakukan sebagai sudah kosong.
+  function isMissingTableError(err) {
+    if (!err) return false;
+    if (err.code === '42P01') return true;
+    var m = String(err.message || '').toLowerCase();
+    return m.indexOf('does not exist') !== -1 && m.indexOf('so_exports') !== -1;
+  }
+
   // Daftar semua item unik baseline + tanda Sudah/Belum di-SO.
   // stock: hasil buildStockIndex / buildStockIndexFromCompact ({byBin, byItem}).
   // results: baris hasil SO yang sedang tampil (mengikuti filter tanggal/sesi).
@@ -393,6 +445,8 @@
     filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
     buildExportCSV: buildExportCSV,
+    resetTableTargets: resetTableTargets, buildResetSummary: buildResetSummary,
+    resetConfirmText: resetConfirmText, isMissingTableError: isMissingTableError,
     fmt: fmt, fmtDate: fmtDate, fmtDateTime: fmtDateTime, fmtTime: fmtTime, fmtDiff: fmtDiff, normStr: normStr
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -852,6 +906,49 @@
     });
   }
 
+  // ---------- Reset / Hapus Semua Data ----------
+  // SATU klik tombol TIDAK menghapus apa pun: tampil dulu dialog konfirmasi
+  // berisi jumlah data yang akan dihapus. Penghapusan hanya jalan bila
+  // Salim-sama mengonfirmasi, dan tidak bisa dibatalkan.
+  function resetAllData() {
+    if (!sbReady) { showStatus('Reset dibatalkan — Supabase belum terhubung. Data di halaman ini hanya tampil di sesi ini; muat ulang halaman untuk keadaan kosong.', true); return; }
+    var summary = buildResetSummary({
+      baseline: stockIndex ? { totalRows: stockIndex.totalRows, distinctItems: stockIndex.distinctItems } : null,
+      sessions: sessions, resultCount: allResults.length, exportBatches: exportBatches
+    });
+    if (!window.confirm(resetConfirmText(summary))) return;
+    var failed = [];
+    var chain = Promise.resolve();
+    resetTableTargets().forEach(function (t) {
+      chain = chain.then(function () {
+        return sb.from(t.table).delete().not(t.column, 'is', null);
+      }).then(function (res) {
+        if (res.error) {
+          // so_exports boleh belum ada (migrasi belum diterapkan) — anggap sudah kosong.
+          if (t.table === 'so_exports' && isMissingTableError(res.error)) return;
+          failed.push(t.table);
+        }
+      }).catch(function () { failed.push(t.table); });
+    });
+    chain.then(function () {
+      if (failed.length) {
+        showStatus('Reset TIDAK selesai — gagal menghapus tabel: ' + failed.join(', ') + '. Data yang gagal dihapus MASIH ADA. Periksa koneksi lalu coba lagi.', true);
+        loadFromSupabase(); loadExportBatches();
+        return;
+      }
+      stockIndex = null; baselineMeta = null;
+      sessions = []; allResults = [];
+      exportBatches = []; exportAnn = {};
+      stockFilter = ''; stockSearch = ''; stockPage = 0;
+      var sf = $('stockFile'); if (sf) sf.value = '';
+      var sof = $('soFiles'); if (sof) sof.value = '';
+      $('stockFileName').textContent = 'Belum ada baseline';
+      $('soFileName').textContent = 'Belum ada file dipilih — pilih file CSV hasil SO';
+      refresh();
+      showStatus('Semua data sudah dihapus. Dashboard kembali kosong — upload baseline dan file SO dari nol.', false);
+    });
+  }
+
   function onStockFile(file) {
     if (!file) return;
     if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); return; }
@@ -925,6 +1022,7 @@
     $('stockPrevBtn').addEventListener('click', function () { if (stockPage > 0) { stockPage--; renderStockList(); } });
     $('stockNextBtn').addEventListener('click', function () { stockPage++; renderStockList(); });
     $('exportBtn').addEventListener('click', exportCSV);
+    $('resetBtn').addEventListener('click', resetAllData);
     initSupabase();
     refresh();
   });

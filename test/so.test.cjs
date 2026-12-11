@@ -221,5 +221,40 @@ const realBelum = allResults.filter((r) => realAnn[so.exportRowKey(r)].exportSta
 check('data asli: semua BELUM di-export', realBelum, 31);
 check('data asli: SUDAH 0', allResults.filter((r) => realAnn[so.exportRowKey(r)].exportStatus === 'SUDAH').length, 0);
 
+// 6. Reset / Hapus Semua Data (hanya logika — TIDAK menghapus Supabase)
+console.log('== 6. Reset hapus semua data ==');
+const resetTargets = so.resetTableTargets();
+check('reset: 4 tabel', resetTargets.length, 4);
+check('reset: urutan tabel', resetTargets.map((t) => t.table), ['so_results', 'so_sessions', 'so_stores', 'so_exports']);
+check('reset: tidak ada tabel fc_*', resetTargets.some((t) => t.table.indexOf('fc_') === 0), false);
+check('reset: kolom filter so_results', resetTargets[0].column, 'session_id');
+check('reset: kolom filter so_sessions', resetTargets[1].column, 'id');
+check('reset: kolom filter so_stores', resetTargets[2].column, 'key');
+check('reset: kolom filter so_exports', resetTargets[3].column, 'batch_id');
+const fullState = { baseline: { totalRows: 5445, distinctItems: 2991 }, sessions: sessions, resultCount: allResults.length, exportBatches: ['EXP-20261211-001', 'EXP-20261211-002'] };
+const rs = so.buildResetSummary(fullState);
+check('reset: baseline ada', rs.baselineAda, true);
+check('reset: baris baseline', rs.baselineBaris, 5445);
+check('reset: item baseline', rs.baselineItem, 2991);
+check('reset: jumlah sesi', rs.sesiCount, 4);
+check('reset: jumlah hasil', rs.hasilCount, 31);
+check('reset: jumlah export', rs.exportCount, 2);
+const rsText = so.resetConfirmText(rs);
+check('reset: teks konfirmasi berisi 5.445', rsText.indexOf('5.445') !== -1, true);
+check('reset: teks konfirmasi berisi 4 sesi', rsText.indexOf('4 sesi') !== -1, true);
+check('reset: teks konfirmasi berisi 31 baris', rsText.indexOf('31 baris') !== -1, true);
+check('reset: teks konfirmasi berisi 2 batch', rsText.indexOf('2 batch') !== -1, true);
+check('reset: teks konfirmasi berisi tidak bisa dibatalkan', rsText.indexOf('TIDAK BISA DIBATALKAN') !== -1, true);
+const rsEmpty = so.buildResetSummary({ baseline: null, sessions: [], resultCount: 0, exportBatches: [] });
+check('reset: kosong baseline tidak ada', rsEmpty.baselineAda, false);
+check('reset: kosong 0 sesi', rsEmpty.sesiCount, 0);
+check('reset: kosong 0 hasil', rsEmpty.hasilCount, 0);
+check('reset: kosong 0 export', rsEmpty.exportCount, 0);
+check('reset: teks kosong baseline tidak ada', so.resetConfirmText(rsEmpty).indexOf('tidak ada') !== -1, true);
+check('reset: error tabel tidak ada (kode 42P01)', so.isMissingTableError({ code: '42P01', message: 'relation "public.so_exports" does not exist' }), true);
+check('reset: error tabel tidak ada (pesan)', so.isMissingTableError({ message: 'relation "public.so_exports" does not exist' }), true);
+check('reset: error lain bukan tabel hilang', so.isMissingTableError({ code: '42501', message: 'permission denied' }), false);
+check('reset: tanpa error bukan tabel hilang', so.isMissingTableError(null), false);
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
