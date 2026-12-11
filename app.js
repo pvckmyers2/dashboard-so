@@ -1,7 +1,10 @@
-/* Dashboard SO — Stock Opname vs Stock Sistem (model: 1 baseline + N sesi SO per hari)
+/* Dashboard SO — Stock Opname vs Stock Sistem (model: baseline 2 PT + N sesi SO per hari)
  * Semua perhitungan di sisi klien. File mentah TIDAK diunggah utuh ke server.
  * Yang disimpan di Supabase:
- *  - Baseline stock (sekali upload) sebagai JSON terkompresi di tabel so_stores (key='baseline').
+ *  - Baseline stock per PT (Lyra + MNH) sebagai JSON terkompresi di tabel so_stores
+ *    (key='baseline-lyra' / 'baseline-mnh'; key lama 'baseline' dianggap Lyra).
+ *    Di sisi klien kedua baseline digabung: qty per (item, bin) dijumlahkan,
+ *    dan rinciannya per PT tetap ditampilkan.
  *  - Setiap file SO menjadi 1 sesi di so_sessions + hasil per baris di so_results (append, bukan replace).
  * Kunci join: ProductName SO (buang satu awalan huruf C bila sisanya diawali angka)
  *   = Item No. di stock. Location SO = Bin Code di stock. Barcode TIDAK dipakai sebagai kunci.
@@ -135,6 +138,119 @@
       distinctBins: Object.keys(bins).length, totalQty: totalQty, compactRows: compactRows };
   }
 
+  // ---------- Baseline 2 PT (Lyra + MNH) ----------
+  // PT yang dikenal dashboard. Urutan ini juga dipakai saat menampilkan rincian.
+  var PT_LYRA = 'Lyra', PT_MNH = 'MNH';
+  var PT_ORDER = [PT_LYRA, PT_MNH];
+  var BASELINE_KEY = { Lyra: 'baseline-lyra', MNH: 'baseline-mnh' };
+  // Stock zone MODA/TATYA: dua file, satu per PT — sama seperti baseline,
+  // digabung per (item, bin) dengan rincian PT.
+  var ZONE_KEY = { Lyra: 'zone-lyra', MNH: 'zone-mnh' };
+  var BASELINE_LEGACY_KEY = 'baseline'; // key lama, dianggap Lyra
+
+  // Gabung index per PT menjadi satu index gabungan. Per pasangan (item, bin),
+  // qty dijumlahkan dari kedua PT; rinciannya disimpan di byBinPT/byItemPT.
+  // perPT: {Lyra: idx|null, MNH: idx|null} — idx dari buildStockIndex /
+  // buildStockIndexFromCompact. Index hasil punya bentuk yang sama dengan index
+  // biasa (byBin, byItem, totalRows, ...) ditambah byBinPT, byItemPT, pts.
+  function mergeStockIndexes(perPT) {
+    var byBin = {}, byItem = {}, byBinPT = {}, byItemPT = {};
+    var totalRows = 0, totalQty = 0, bins = {}, descs = {}, uoms = {}, compactRows = [];
+    var pts = [];
+    PT_ORDER.forEach(function (pt) {
+      var idx = perPT ? perPT[pt] : null;
+      if (!idx) return;
+      pts.push(pt);
+      totalRows += idx.totalRows || 0;
+      totalQty += idx.totalQty || 0;
+      Object.keys(idx.byBin || {}).forEach(function (key) {
+        byBin[key] = (byBin[key] || 0) + idx.byBin[key];
+        (byBinPT[key] = byBinPT[key] || {})[pt] = ((byBinPT[key][pt]) || 0) + idx.byBin[key];
+        bins[key.split('|')[1]] = true;
+      });
+      Object.keys(idx.byItem || {}).forEach(function (item) {
+        var t = idx.byItem[item].total || 0;
+        if (!byItem[item]) byItem[item] = { total: 0 };
+        byItem[item].total += t;
+        (byItemPT[item] = byItemPT[item] || {})[pt] = ((byItemPT[item][pt]) || 0) + t;
+        if (!descs[item] && idx.byItem[item].description) descs[item] = idx.byItem[item].description;
+        if (!uoms[item] && idx.byItem[item].uom) uoms[item] = idx.byItem[item].uom;
+      });
+      (idx.compactRows || []).forEach(function (c) { compactRows.push(c); });
+    });
+    Object.keys(byItem).forEach(function (it) { byItem[it].description = descs[it] || ''; byItem[it].uom = uoms[it] || ''; });
+    return { byBin: byBin, byItem: byItem, byBinPT: byBinPT, byItemPT: byItemPT, pts: pts,
+      totalRows: totalRows, distinctItems: Object.keys(byItem).length,
+      distinctBins: Object.keys(bins).length, totalQty: totalQty, compactRows: compactRows };
+  }
+
+  // "Lyra 410 + MNH 5" / "Lyra 149" / "" (bila tidak ada rincian PT).
+  function formatPTBreakdown(ptMap) {
+    var parts = [];
+    PT_ORDER.forEach(function (pt) { if (ptMap && ptMap[pt] != null) parts.push(pt + ' ' + fmt(ptMap[pt])); });
+    return parts.join(' + ');
+  }
+
+  // "415 (Lyra 410 + MNH 5)" / "149 (Lyra 149)" / "0" (tanpa rincian PT).
+  function formatQtyPT(qty, ptMap) {
+    var b = formatPTBreakdown(ptMap);
+    return b ? fmt(qty) + ' (' + b + ')' : fmt(qty);
+  }
+
+  // PT-PT yang punya stock untuk (item, bin) baris ini. Kosong bila item tidak
+  // ada di bin itu di PT mana pun (misal TIDAK ADA DI BIN / ITEM TIDAK ADA).
+  function stockPTsForRow(r, stock) {
+    if (!stock || !stock.byBinPT) return [];
+    var m = stock.byBinPT[r.item + '|' + normKey(r.location)];
+    return m ? Object.keys(m) : [];
+  }
+
+  // Hitung ulang SATU baris hasil SO terhadap index stock (gabungan) yang sedang
+  // dipakai. Dipakai saat baseline berubah (misal MNH baru di-upload) supaya sesi
+  // lama ikut dihitung ulang: qty sistem, selisih, dan status diperbarui, sementara
+  // identitas baris (sesi, item, bin, file) dan jejak export-nya tidak disentuh.
+  function recomputeResultRow(r, stock) {
+    var item = normalizeItemNo(r.item);
+    var bin = normKey(r.location);
+    r.item = item;
+    var inStock = stock && Object.prototype.hasOwnProperty.call(stock.byItem, item);
+    var sysBin = inStock ? stock.byBin[item + '|' + bin] : undefined;
+    var sysTotal = inStock ? stock.byItem[item].total : 0;
+    var status, diff = null;
+    if (!inStock) status = 'ITEM TIDAK ADA';
+    else if (sysBin === undefined) status = 'TIDAK ADA DI BIN';
+    else { diff = r.qtySO - sysBin; status = diff === 0 ? 'COCOK' : (diff > 0 ? 'LEBIH' : 'KURANG'); }
+    r.qtySistemBin = sysBin === undefined ? null : sysBin;
+    r.qtySistemTotal = sysTotal;
+    r.selisih = diff;
+    r.status = status;
+    if (inStock) {
+      r.description = stock.byItem[item].description || '';
+      r.uomSistem = stock.byItem[item].uom || '';
+    }
+    return r;
+  }
+
+  // Hitung ulang ringkasan tiap sesi dari baris-barisnya (yang sudah dihitung ulang).
+  function recomputeSessionSummaries(sessions, results, stock) {
+    (sessions || []).forEach(function (s) {
+      var rs = (results || []).filter(function (r) { return r.sessionId === s.id; });
+      var sum = computeSummary(rs, stock);
+      s.rowCount = rs.length;
+      s.cocok = sum.cocok; s.lebih = sum.lebih; s.kurang = sum.kurang;
+      s.tidakAdaDiBin = sum.tidakAdaDiBin; s.itemTidakAda = sum.itemTidakAda;
+      s.totalQtySO = sum.totalQtySO; s.totalQtySistemBin = sum.totalQtySistemBin;
+    });
+    return sessions;
+  }
+
+  // Hitung ulang SEMUA baris hasil + ringkasan sesi terhadap stock gabungan.
+  function recomputeAllResults(results, sessions, stock) {
+    if (!stock) return;
+    (results || []).forEach(function (r) { recomputeResultRow(r, stock); });
+    recomputeSessionSummaries(sessions, results, stock);
+  }
+
   // soRows: [{barcode, productName, inspector, location, quantity, uom, file}]
   // Mengembalikan { session, results } — session berisi ringkasan, results berisi baris detail.
   function compareSession(stock, soRows, fileName, uploadedAtISO) {
@@ -209,13 +325,14 @@
 
   // Filter tabel detail (dipakai BERSAMA oleh renderTable dan exportCSV supaya
   // export mengeluarkan persis baris yang sedang tampil).
-  // opts: {status, location, query, exportStatus, exportStatusOf} — query dicari di
-  // Item No., deskripsi, barcode; exportStatus: '', 'BELUM', 'SUDAH', 'BERUBAH'.
-  // exportStatusOf (opsional) adalah fungsi (row) -> status export; bila tidak
-  // diberikan, dibaca dari r.exportStatus.
+  // opts: {status, location, query, exportStatus, exportStatusOf, pt, ptOf} —
+  // query dicari di Item No., deskripsi, barcode; exportStatus: '', 'BELUM',
+  // 'SUDAH', 'BERUBAH'; pt: '', 'Lyra', 'MNH' — baris tampil bila stock
+  // (item, bin)-nya mencakup PT itu; baris tanpa PT (misal TIDAK ADA DI BIN)
+  // hanya tampil bila pt kosong ("Semua PT").
   function filterDetailRows(baseRes, opts) {
     var st = opts.status || '', loc = opts.location || '', q = (opts.query || '').toLowerCase();
-    var ex = opts.exportStatus || '';
+    var ex = opts.exportStatus || '', pt = opts.pt || '';
     return (baseRes || []).filter(function (r) {
       if (st && r.status !== st) return false;
       if (loc && r.location !== loc) return false;
@@ -223,6 +340,10 @@
       if (ex) {
         var es = opts.exportStatusOf ? opts.exportStatusOf(r) : r.exportStatus;
         if (es !== ex) return false;
+      }
+      if (pt) {
+        var pts = opts.ptOf ? opts.ptOf(r) : (r.pts || []);
+        if (pts.indexOf(pt) === -1) return false;
       }
       return true;
     });
@@ -302,22 +423,154 @@
     return out;
   }
 
+  // ---------- Keterangan (kolom di samping Status) ----------
+  // Keterangan per baris hasil SO.
+  // zoneAvailableFor (opsional): fungsi (item) -> SISA stock zone item itu
+  // (stock awal zone - total yang sudah terpakai lewat export).
+  //   - undefined: file zone BELUM dimuat -> "file zone belum dimuat".
+  //   - null / <= 0: item tidak ada di zone itu / sudah habis -> ": 0".
+  //   - > 0: ": {sisa}" — ANGKA APA ADANYA, tanpa alarm "tidak cukup".
+  //     Bila angka zone (misal 8) lebih kecil dari selisih (+63), itu artinya
+  //     memang barangnya selisih — pembaca paham dari perbandingan dengan
+  //     kolom Selisih. JANGAN membunyikannya sebagai peringatan.
+  // Data zone MODA/TATYA: dua file (Lyra + MNH), digabung per PT.
+  function keteranganForRow(r, zoneAvailableFor) {
+    if (!r) return '—';
+    if (r.status === 'KURANG') return 'Diproses di ERP';
+    if (r.status === 'LEBIH') {
+      if (typeof zoneAvailableFor !== 'function') return 'Ambil stock dari ZONE MODA/TATYA — file zone belum dimuat';
+      var avail = zoneAvailableFor(r.item);
+      if (avail === undefined) return 'Ambil stock dari ZONE MODA/TATYA — file zone belum dimuat';
+      if (avail == null || avail <= 0) return 'Ambil stock dari ZONE MODA/TATYA: 0';
+      return 'Ambil stock dari ZONE MODA/TATYA: ' + fmt(avail);
+    }
+    return '—';
+  }
+
+  // ---------- Ledger pemakaian stock zone MODA/TATYA ----------
+  // Stock zone BERKURANG setiap kali dipakai export: tiap export baris LEBIH
+  // mengurangi stock zone item itu sebesar selisihnya (koreksi bila ada
+  // perubahan). Ketersediaan = stock awal zone - total yang sudah terpakai.
+  // allocations: [{item, location, qty}] — pemakaian yang sudah TERCATAT
+  // (dari Supabase, so_zone_allocations). location = bin SO baris itu.
+  // Pengurangan HANYA terjadi saat export benar-benar diunduh dan tercatat;
+  // export yang gagal tercatat tidak mengurangi stock.
+  function zoneUsedByItem(allocations, item) {
+    var used = 0;
+    (allocations || []).forEach(function (a) { if (a.item === item) used += (+a.qty || 0); });
+    return used;
+  }
+
+  // Total yang sudah dialokasikan untuk satu (item, bin) — dipakai untuk
+  // menghitung koreksi: pengembalian tidak boleh melebihi yang pernah diambil.
+  function zoneAllocatedForBin(allocations, item, location) {
+    var used = 0;
+    (allocations || []).forEach(function (a) { if (a.item === item && (a.location || '') === (location || '')) used += (+a.qty || 0); });
+    return used;
+  }
+
+  // Sisa stock zone item itu. zoneIndex: hasil buildStockIndex file zone
+  // (null/undefined bila file zone belum dimuat).
+  // Mengembalikan: undefined (file zone belum dimuat), null (item tidak ada di
+  // zone), atau angka sisa (>= 0, dijepit di 0 bila pemakaian melebihi stock).
+  function zoneRemaining(zoneIndex, allocations, item) {
+    if (!zoneIndex || !zoneIndex.byItem) return undefined;
+    if (!Object.prototype.hasOwnProperty.call(zoneIndex.byItem, item)) return null;
+    var remain = (zoneIndex.byItem[item].total || 0) - zoneUsedByItem(allocations, item);
+    return remain < 0 ? 0 : remain;
+  }
+
+  // Alokasi yang dihasilkan SATU export. Untuk tiap (item, bin) di dalam export
+  // ini (hanya baris TERBARU tiap kelompok yang dihitung), target alokasi =
+  // kebutuhan sekarang (selisih bila status LEBIH, selain itu 0).
+  // - Kebutuhan NAIK: tambahan = target - yang sudah dialokasikan untuk bin
+  //   itu, DIJEPIT pada sisa stock zone item itu. Yang bisa diambil maksimal
+  //   sebesar stock zone yang tersedia: bila zone 8 dan selisih +63, yang
+  //   terpakai 8, dan 55 sisanya tetap selisih — bukan diambil dari ketiadaan.
+  // - Kebutuhan TURUN: alokasi negatif sebesar penurunannya (stock kembali ke
+  //   zone); tidak pernah lebih dari yang pernah dialokasikan untuk bin itu.
+  // - Baris SUDAH yang di-export ulang tanpa perubahan -> alokasi 0 (tidak dobel).
+  // - Bila data zone belum dimuat ATAU item tidak ada di zone -> tidak ada
+  //   alokasi yang tercatat (tidak bisa mengambil dari ketiadaan).
+  // Dua bin dari item yang sama dalam satu export berbagi sisa stock item itu
+  // (dihitung berurutan sesuai urutan baris).
+  // rows: baris yang diekspor; sessById: {sessionId: session} (untuk urutan
+  // terbaru); zoneIndex: index zone gabungan (null bila belum dimuat);
+  // allocations: ledger yang sudah tercatat; zone: nama zone.
+  function zoneAllocationsForExport(rows, sessById, zoneIndex, allocations, zone) {
+    var groups = {};
+    (rows || []).forEach(function (r) {
+      var k = r.item + '|' + (r.location || '');
+      (groups[k] = groups[k] || []).push(r);
+    });
+    function rowKey(r) { var s = (sessById && sessById[r.sessionId]) || {}; return [s.soDate || '', s.uploadedAt || '', r.file || ''].join('|'); }
+    var out = [];
+    var usedInThisExport = {}; // item -> total yang dialokasikan export ini
+    Object.keys(groups).forEach(function (k) {
+      var rs = groups[k].slice().sort(function (a, b) { var ka = rowKey(a), kb = rowKey(b); return ka < kb ? -1 : ka > kb ? 1 : 0; });
+      var newest = rs[rs.length - 1];
+      var initial = (!zoneIndex || !zoneIndex.byItem || !zoneIndex.byItem[newest.item]) ? null : (zoneIndex.byItem[newest.item].total || 0);
+      if (initial == null) return; // data zone belum dimuat / item tidak ada di zone
+      var prev = zoneAllocatedForBin(allocations, newest.item, newest.location);
+      var cur = (newest.status === 'LEBIH' && newest.selisih != null && newest.selisih > 0) ? newest.selisih : 0;
+      var delta = 0;
+      if (cur > prev) {
+        var remaining = initial - zoneUsedByItem(allocations, newest.item) - (usedInThisExport[newest.item] || 0);
+        if (remaining < 0) remaining = 0;
+        delta = Math.min(cur - prev, remaining);
+      } else if (cur < prev) {
+        delta = cur - prev; // pengembalian, selalu boleh (<= yang pernah diambil)
+      }
+      if (delta !== 0) {
+        out.push({ item: newest.item, location: newest.location || '', zone: zone || 'MODA/TATYA', qty: delta });
+        usedInThisExport[newest.item] = (usedInThisExport[newest.item] || 0) + delta;
+      }
+    });
+    return out;
+  }
+
+  // Daftar nilai Zone Code yang ada di baris-baris xlsx (header: 1).
+  // Dipakai untuk memastikan file zone yang di-upload memang berzona MODA/TATYA.
+  function distinctZoneCodes(rows) {
+    var headerIdx = -1, header = null;
+    for (var r = 0; r < rows.length; r++) {
+      var names = (rows[r] || []).map(function (c) { return normStr(c).toLowerCase(); });
+      if (names.indexOf('zone code') !== -1) { headerIdx = r; header = names; break; }
+    }
+    if (headerIdx === -1) return [];
+    var iZone = header.indexOf('zone code');
+    var out = [];
+    for (var i = headerIdx + 1; i < rows.length; i++) {
+      var z = normStr((rows[i] || [])[iZone]);
+      if (z && out.indexOf(z) === -1) out.push(z);
+    }
+    return out;
+  }
+
   // Bangun isi CSV export (murni, bisa diuji Node).
   // rows: baris yang diekspor (sudah terfilter); sessById: {sessionId: session};
   // batchId: nomor batch export ini; annOf: fungsi (row) -> anotasi computeExportStatus.
-  // Kolom baru: Export Batch, Selisih Terakhir di-Export, Koreksi.
+  // ptOf (opsional): fungsi (row) -> {bin: {PT: qty}, total: {PT: qty}} untuk kolom rincian PT.
+  // ketOf (opsional): fungsi (row) -> teks Keterangan; bila tidak diberikan, dipakai
+  // keteranganForRow tanpa data zone ("file zone belum dimuat" untuk LEBIH).
+  // Kolom baru: Export Batch, Selisih Terakhir di-Export, Koreksi, Rincian PT di Bin,
+  // Rincian PT Total, Keterangan (tepat setelah Status — sama seperti di tabel).
   // "Selisih Terakhir di-Export" kosong bila ini export pertama baris itu;
   // "Koreksi" kosong bila export pertama atau tidak ada perubahan.
-  function buildExportCSV(rows, sessById, batchId, annOf) {
-    var head = ['Item No.', 'Deskripsi', 'Barcode', 'Lokasi/Bin', 'Inspector', 'File SO', 'Tanggal SO', 'Qty SO', 'Qty Sistem di Bin', 'Selisih', 'Status', 'Qty Sistem Total Semua Bin', 'UoM Sistem', 'Export Batch', 'Selisih Terakhir di-Export', 'Koreksi'];
+  function buildExportCSV(rows, sessById, batchId, annOf, ptOf, ketOf) {
+    var head = ['Item No.', 'Deskripsi', 'Barcode', 'Lokasi/Bin', 'Inspector', 'File SO', 'Tanggal SO', 'Qty SO', 'Qty Sistem di Bin', 'Selisih', 'Status', 'Keterangan', 'Qty Sistem Total Semua Bin', 'UoM Sistem', 'Rincian PT di Bin', 'Rincian PT Total', 'Export Batch', 'Selisih Terakhir di-Export', 'Koreksi'];
     function esc(v) { var s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
     var lines = [head.map(esc).join(',')];
     (rows || []).forEach(function (r) {
       var sess = sessById[r.sessionId] || {};
       var ann = annOf ? annOf(r) : null;
+      var pb = ptOf ? ptOf(r) : null;
+      var rincianBin = pb && pb.bin ? formatPTBreakdown(pb.bin) : '';
+      var rincianTotal = pb && pb.total ? formatPTBreakdown(pb.total) : '';
+      var ket = ketOf ? ketOf(r) : keteranganForRow(r);
       lines.push([r.item, r.description, r.barcode, r.location, r.inspector, r.file, sess.soDate || '',
-        r.qtySO, r.qtySistemBin == null ? '' : r.qtySistemBin, r.selisih == null ? '' : r.selisih, r.status,
-        r.qtySistemTotal, r.uomSistem, batchId,
+        r.qtySO, r.qtySistemBin == null ? '' : r.qtySistemBin, r.selisih == null ? '' : r.selisih, r.status, ket,
+        r.qtySistemTotal, r.uomSistem, rincianBin, rincianTotal, batchId,
         ann && ann.lastExportedSelisih != null ? ann.lastExportedSelisih : '',
         ann && ann.koreksi != null ? ann.koreksi : ''].map(esc).join(','));
     });
@@ -326,13 +579,15 @@
 
   // ---------- Reset / Hapus Semua Data ----------
   // Urutan hapus: so_results dulu (mengacu ke so_sessions), lalu so_sessions,
-  // so_stores, so_exports. Filter memakai kolom yang tidak pernah NULL sehingga
-  // menghapus SEMUA baris tabel itu. TIDAK PERNAH menyentuh tabel fc_*.
+  // so_stores, so_exports, so_zone_allocations. Filter memakai kolom yang tidak
+  // pernah NULL sehingga menghapus SEMUA baris tabel itu. TIDAK PERNAH menyentuh
+  // tabel fc_*.
   var RESET_TABLES = [
     { table: 'so_results', column: 'session_id' },
     { table: 'so_sessions', column: 'id' },
     { table: 'so_stores', column: 'key' },
-    { table: 'so_exports', column: 'batch_id' }
+    { table: 'so_exports', column: 'batch_id' },
+    { table: 'so_zone_allocations', column: 'batch_id' }
   ];
   function resetTableTargets() {
     return RESET_TABLES.map(function (t) { return { table: t.table, column: t.column }; });
@@ -340,7 +595,7 @@
 
   // Ringkasan data yang akan dihapus — dipakai untuk teks konfirmasi.
   // state: {baseline: {totalRows, distinctItems} | null, sessions: [...],
-  //   resultCount, exportBatches: [...]}
+  //   resultCount, exportBatches: [...], zoneAllocations: [...]}
   function buildResetSummary(state) {
     var s = state || {};
     var sessions = s.sessions || [];
@@ -350,7 +605,8 @@
       baselineItem: s.baseline ? (s.baseline.distinctItems || 0) : 0,
       sesiCount: sessions.length,
       hasilCount: s.resultCount || 0,
-      exportCount: (s.exportBatches || []).length
+      exportCount: (s.exportBatches || []).length,
+      zoneCount: (s.zoneAllocations || []).length
     };
   }
 
@@ -361,6 +617,7 @@
       '- Sesi SO: ' + fmt(summary.sesiCount) + ' sesi',
       '- Baris hasil SO: ' + fmt(summary.hasilCount) + ' baris',
       '- Riwayat export: ' + fmt(summary.exportCount) + ' batch',
+      '- Pemakaian stock zone: ' + fmt(summary.zoneCount || 0) + ' alokasi',
       '',
       'Tindakan ini TIDAK BISA DIBATALKAN. Setelah dihapus, dashboard kembali kosong dan harus upload ulang dari nol.',
       'Lanjutkan hapus semua data?'];
@@ -368,12 +625,15 @@
   }
 
   // Apakah error Supabase ini berarti "tabel belum ada" (migrasi belum diterapkan)?
-  // Hanya untuk so_exports — tabel itu boleh belum ada, perlakukan sebagai sudah kosong.
-  function isMissingTableError(err) {
+  // table (opsional): nama tabel yang diharapkan di pesan error. Tanpa table,
+  // semua error "does not exist" dianggap tabel hilang.
+  function isMissingTableError(err, table) {
     if (!err) return false;
     if (err.code === '42P01') return true;
     var m = String(err.message || '').toLowerCase();
-    return m.indexOf('does not exist') !== -1 && m.indexOf('so_exports') !== -1;
+    if (m.indexOf('does not exist') === -1) return false;
+    if (!table) return true;
+    return m.indexOf(String(table).toLowerCase()) !== -1;
   }
 
   // Daftar semua item unik baseline + tanda Sudah/Belum di-SO.
@@ -405,6 +665,8 @@
       return {
         item: item, description: info.description || '', uom: info.uom || '',
         totalQty: info.total, binCount: binCount[item] || 0,
+        pts: (stock.byItemPT && stock.byItemPT[item]) ? Object.keys(stock.byItemPT[item]) : [],
+        totalPT: (stock.byItemPT && stock.byItemPT[item]) || {},
         sudahSO: !!last,
         lastSO: last ? { soDate: last.soDate, uploadedAt: last.uploadedAt, file: last.row.file || '',
           location: last.row.location || '', qtySO: last.row.qtySO,
@@ -441,6 +703,14 @@
   var api = {
     normalizeItemNo: normalizeItemNo, parseCSV: parseCSV, parseQty: parseQty, parseSoDate: parseSoDate,
     todayLocal: todayLocal, buildStockIndex: buildStockIndex, buildStockIndexFromCompact: buildStockIndexFromCompact,
+    mergeStockIndexes: mergeStockIndexes, formatPTBreakdown: formatPTBreakdown, formatQtyPT: formatQtyPT,
+    stockPTsForRow: stockPTsForRow, recomputeResultRow: recomputeResultRow,
+    recomputeSessionSummaries: recomputeSessionSummaries, recomputeAllResults: recomputeAllResults,
+    PT_LYRA: PT_LYRA, PT_MNH: PT_MNH, PT_ORDER: PT_ORDER,
+    keteranganForRow: keteranganForRow, zoneUsedByItem: zoneUsedByItem,
+    zoneAllocatedForBin: zoneAllocatedForBin,
+    zoneRemaining: zoneRemaining, zoneAllocationsForExport: zoneAllocationsForExport,
+    distinctZoneCodes: distinctZoneCodes,
     compareSession: compareSession, computeSummary: computeSummary, groupBy: groupBy,
     filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
@@ -455,13 +725,51 @@
   // ---------- DOM + Supabase wiring (browser only) ----------
   if (typeof document === 'undefined') return;
 
-  var stockIndex = null, baselineMeta = null;
+  var stockIndex = null; // baseline GABUNGAN (Lyra + MNH) hasil mergeStockIndexes
+  var stockIndexes = { Lyra: null, MNH: null }; // index per PT
+  var baselineMetas = { Lyra: null, MNH: null }; // {fileName, uploadedAt, totalRows} per PT
+  var baselineLoaded = false, resultsLoaded = false; // penanda untuk hitung ulang setelah kedua sisi termuat
   var sessions = [];   // [{id, fileName, soDate, uploadedAt, inspector, location, rowCount, cocok, lebih, kurang, tidakAdaDiBin, itemTidakAda, totalQtySO, totalQtySistemBin, saved}]
   var allResults = []; // hasil semua sesi, masing-masing punya sessionId
   var sb = null, sbReady = false, sbError = '';
   // Status export: nomor batch yang sudah pernah dipakai + anotasi per baris.
   var exportBatches = []; // [batch_id] dari tabel so_exports (kosong bila migrasi belum diterapkan)
   var exportAnn = {};     // peta exportRowKey -> anotasi computeExportStatus (dihitung dari SELURUH hasil)
+  // Stock zone MODA/TATYA: index per PT (dari file zone Lyra + MNH) + index
+  // gabungan (dipakai keterangan LEBIH) + ledger pemakaian yang sudah tercatat
+  // di so_zone_allocations.
+  var zoneStockIndexes = { Lyra: null, MNH: null }, zoneStockIndex = null, zoneAllocations = [], zoneMetas = { Lyra: null, MNH: null };
+
+  // Gabungkan index zone per PT menjadi satu index gabungan (seperti baseline).
+  function rebuildMergedZone() {
+    if (zoneStockIndexes.Lyra || zoneStockIndexes.MNH) zoneStockIndex = mergeStockIndexes(zoneStockIndexes);
+    else zoneStockIndex = null;
+    renderZoneInfo();
+  }
+
+  // Sisa stock zone untuk satu item (dipakai keterangan LEBIH).
+  // undefined = file zone belum dimuat; null = item tidak ada di zone.
+  function zoneAvailableFor(item) {
+    if (!zoneStockIndex) return undefined;
+    var info = zoneStockIndex.byItem && zoneStockIndex.byItem[item];
+    if (!info) return null;
+    return zoneRemaining(zoneStockIndex, zoneAllocations, item);
+  }
+
+  // Muat ledger pemakaian zone yang sudah tercatat (untuk ketersediaan besok).
+  // Bila tabel so_zone_allocations belum ada (migrasi belum diterapkan), query
+  // gagal dan ledger tetap kosong — pemakaian tidak tercatat, keterangan tetap
+  // jalan dengan stock awal saja.
+  function loadZoneAllocations() {
+    if (!sbReady) return;
+    sb.from('so_zone_allocations').select('batch_id,item_no,location,zone,qty,allocated_at').order('allocated_at', { ascending: true }).then(function (res) {
+      if (!res.error && res.data) {
+        zoneAllocations = res.data.map(function (r) {
+          return { batchId: r.batch_id, item: r.item_no, location: r.location || '', zone: r.zone, qty: +r.qty || 0, allocatedAt: r.allocated_at };
+        });
+      }
+    }).catch(function () { /* migrasi belum diterapkan — abaikan */ });
+  }
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -486,7 +794,7 @@
       // Uji baca: tabel so_sessions harus ada
       sb.from('so_sessions').select('id', { count: 'exact', head: true }).then(function (res) {
         if (res.error) { sbError = res.error.message; showSbStatus(); return; }
-        sbReady = true; showSbStatus(); loadFromSupabase(); loadExportBatches();
+        sbReady = true; showSbStatus(); loadFromSupabase(); loadExportBatches(); loadZoneAllocations();
       }).catch(function (err) { sbError = err.message; showSbStatus(); });
     } catch (err) { sbError = err.message; showSbStatus(); }
   }
@@ -508,20 +816,60 @@
     return exportAnn[exportRowKey(r)] || { exportStatus: 'BELUM', exportBatchId: null, exportedAt: null, lastExportedSelisih: null, koreksi: null };
   }
 
+  // Muat SATU baris baseline per PT dari so_stores (tidak pernah melempar).
+  function loadBaselineRow(row, pt) {
+    return decompressBaseline(row.data_b64, row.compressed).then(function (compactRows) {
+      stockIndexes[pt] = buildStockIndexFromCompact(compactRows);
+      baselineMetas[pt] = { fileName: row.file_name, uploadedAt: row.updated_at, totalRows: row.total_rows };
+      $(pt === 'Lyra' ? 'stockFileNameLyra' : 'stockFileNameMnh').textContent =
+        row.file_name + ' (tersimpan ' + fmtDateTime(row.updated_at) + ')';
+    }).catch(function () { showStatus('Baseline ' + pt + ' tersimpan tetapi gagal dibaca kembali.', true); });
+  }
+
+  // Gabung index per PT yang sudah termuat menjadi stockIndex (dipakai semua hitungan).
+  function rebuildMergedStock() {
+    if (stockIndexes.Lyra || stockIndexes.MNH) stockIndex = mergeStockIndexes(stockIndexes);
+    else stockIndex = null;
+    renderBaselineInfo();
+  }
+
+  // Muat satu file zone MODA/TATYA yang tersimpan (so_stores key 'zone-lyra'/'zone-mnh').
+  function loadZoneBaselineRow(row, pt) {
+    return decompressBaseline(row.data_b64, row.compressed).then(function (compactRows) {
+      zoneStockIndexes[pt] = buildStockIndexFromCompact(compactRows);
+      zoneMetas[pt] = { fileName: row.file_name, uploadedAt: row.updated_at, totalRows: row.total_rows };
+      $('zoneFileName' + (pt === 'Lyra' ? 'Lyra' : 'Mnh')).textContent = row.file_name + ' (tersimpan ' + fmtDateTime(row.updated_at) + ')';
+      renderZoneInfo();
+    }).catch(function () { showStatus('File zone ' + pt + ' tersimpan tetapi gagal dibaca kembali.', true); });
+  }
+
+  // Dipanggil setelah baseline DAN sesi/hasil selesai dimuat (atau dipastikan
+  // tidak ada): hitung ulang hasil lama terhadap baseline gabungan, baru render.
+  function afterDataLoaded() {
+    if (!baselineLoaded || !resultsLoaded) return;
+    recomputeAllResults(allResults, sessions, stockIndex);
+    refresh();
+  }
+
   function loadFromSupabase() {
     if (!sbReady) return;
-    sb.from('so_stores').select('*').eq('key', 'baseline').maybeSingle().then(function (res) {
-      if (res.error || !res.data) return;
-      baselineMeta = { fileName: res.data.file_name, uploadedAt: res.data.updated_at, totalRows: res.data.total_rows };
-      decompressBaseline(res.data.data_b64, res.data.compressed).then(function (compactRows) {
-        stockIndex = buildStockIndexFromCompact(compactRows);
-        $('stockFileName').textContent = baselineMeta.fileName + ' (tersimpan ' + fmtDateTime(baselineMeta.uploadedAt) + ')';
-        renderBaselineInfo();
-        refresh();
-      }).catch(function () { showStatus('Baseline tersimpan tetapi gagal dibaca kembali.', true); });
-    });
+    // Baseline per PT + stock zone per PT. Key lama 'baseline' dianggap Lyra
+    // bila belum ada 'baseline-lyra'.
+    sb.from('so_stores').select('*').in('key', [BASELINE_LEGACY_KEY, BASELINE_KEY.Lyra, BASELINE_KEY.MNH, ZONE_KEY.Lyra, ZONE_KEY.MNH]).then(function (res) {
+      baselineLoaded = true;
+      var byKey = {};
+      if (!res.error && res.data) res.data.forEach(function (r) { byKey[r.key] = r; });
+      var jobs = [];
+      var lyraRow = byKey[BASELINE_KEY.Lyra] || byKey[BASELINE_LEGACY_KEY];
+      if (lyraRow) jobs.push(loadBaselineRow(lyraRow, 'Lyra'));
+      if (byKey[BASELINE_KEY.MNH]) jobs.push(loadBaselineRow(byKey[BASELINE_KEY.MNH], 'MNH'));
+      if (byKey[ZONE_KEY.Lyra]) jobs.push(loadZoneBaselineRow(byKey[ZONE_KEY.Lyra], 'Lyra'));
+      if (byKey[ZONE_KEY.MNH]) jobs.push(loadZoneBaselineRow(byKey[ZONE_KEY.MNH], 'MNH'));
+      return Promise.all(jobs);
+    }).then(function () { rebuildMergedStock(); rebuildMergedZone(); afterDataLoaded(); })
+      .catch(function () { rebuildMergedStock(); rebuildMergedZone(); afterDataLoaded(); });
     sb.from('so_sessions').select('*').order('uploaded_at', { ascending: false }).limit(500).then(function (res) {
-      if (res.error || !res.data || !res.data.length) { refresh(); return; }
+      if (res.error || !res.data || !res.data.length) { resultsLoaded = true; afterDataLoaded(); return; }
       sessions = res.data.map(function (r) {
         return { id: r.id, fileName: r.file_name, soDate: r.so_date, uploadedAt: r.uploaded_at,
           inspector: r.inspector, location: r.location, rowCount: r.row_count, cocok: r.cocok, lebih: r.lebih,
@@ -539,9 +887,9 @@
               exportBatchId: r.export_batch_id || null, exportedAt: r.exported_at || null };
           });
         }
-        refresh();
-      });
-    });
+        resultsLoaded = true; afterDataLoaded();
+      }).catch(function () { resultsLoaded = true; afterDataLoaded(); });
+    }).catch(function () { resultsLoaded = true; afterDataLoaded(); });
   }
 
   function compressBaseline(compactRows) {
@@ -566,15 +914,28 @@
     return new Response(stream).text().then(function (t) { return JSON.parse(t); });
   }
 
-  function saveBaseline(fileName, idx) {
+  // Simpan satu file baseline ATAU zone ke so_stores (gzip+base64, sama seperti
+  // baseline). pt: 'Lyra'/'MNH'; isZone: true untuk file zone MODA/TATYA
+  // (key 'zone-lyra'/'zone-mnh'), false untuk baseline SENTUL.
+  function saveBaseline(fileName, idx, pt, isZone) {
     if (!sbReady) return Promise.resolve(false);
+    var key = isZone ? (ZONE_KEY[pt] || ZONE_KEY.Lyra) : (BASELINE_KEY[pt] || BASELINE_KEY.Lyra);
     return compressBaseline(idx.compactRows).then(function (packed) {
       return sb.from('so_stores').upsert({
-        key: 'baseline', file_name: fileName, data_b64: packed.b64, compressed: packed.compressed,
+        key: key, file_name: fileName, data_b64: packed.b64, compressed: packed.compressed,
         total_rows: idx.totalRows, distinct_items: idx.distinctItems, distinct_bins: idx.distinctBins,
         updated_at: new Date().toISOString()
       }, { onConflict: 'key' });
-    }).then(function (res) { return !res.error; }).catch(function () { return false; });
+    }).then(function (res) {
+      if (res.error) return false;
+      // Bila Lyra sudah tersimpan dengan key baru, hapus key lama 'baseline'
+      // supaya tidak ada dua baris Lyra. Kegagalan hapus diabaikan.
+      if (!isZone && pt === 'Lyra') {
+        return sb.from('so_stores').delete().eq('key', BASELINE_LEGACY_KEY)
+          .then(function () { return true; }).catch(function () { return true; });
+      }
+      return true;
+    }).catch(function () { return false; });
   }
 
   function newId() {
@@ -633,10 +994,21 @@
   }
 
   function renderBaselineInfo() {
-    if (!stockIndex) { $('baselineInfo').textContent = 'Baseline belum di-upload. Upload file item bin location (.xlsx) sekali sebagai acuan.'; return; }
-    $('baselineInfo').textContent = 'Baseline: ' + (baselineMeta ? baselineMeta.fileName : '') + ' — ' +
+    PT_ORDER.forEach(function (pt) {
+      var idx = stockIndexes[pt];
+      var meta = baselineMetas[pt];
+      var infoEl = $(pt === 'Lyra' ? 'baselineInfoLyra' : 'baselineInfoMnh');
+      if (!infoEl) return;
+      if (!idx) { infoEl.textContent = pt + ': belum di-upload.'; return; }
+      infoEl.textContent = pt + ': ' + (meta ? meta.fileName : '') + ' — ' +
+        fmt(idx.totalRows) + ' baris, ' + fmt(idx.distinctItems) + ' item unik, ' +
+        fmt(idx.distinctBins) + ' bin, total qty ' + fmt(idx.totalQty) + '.';
+    });
+    if (!stockIndex) { $('baselineInfo').textContent = 'Baseline belum di-upload. Upload file item bin location (.xlsx) Lyra dan/atau MNH sebagai acuan.'; return; }
+    $('baselineInfo').textContent = 'Baseline gabungan (' + stockIndex.pts.join(' + ') + '): ' +
       fmt(stockIndex.totalRows) + ' baris, ' + fmt(stockIndex.distinctItems) + ' item unik, ' +
-      fmt(stockIndex.distinctBins) + ' bin, total qty sistem ' + fmt(stockIndex.totalQty) + '.';
+      fmt(stockIndex.distinctBins) + ' bin, total qty sistem ' + fmt(stockIndex.totalQty) +
+      '. Qty per (item, bin) dijumlahkan dari kedua PT.';
   }
 
   function renderDateSessionFilters() {
@@ -662,6 +1034,7 @@
 
   function refresh() {
     renderBaselineInfo();
+    renderZoneInfo();
     renderDateSessionFilters();
     refreshExportAnnotations();
     var res = resultsForSummary();
@@ -748,7 +1121,8 @@
     locs.forEach(function (l) { var o = document.createElement('option'); o.value = l; o.textContent = l; locSel.appendChild(o); });
     locSel.value = curLoc;
     var list = filterDetailRows(baseRes, { status: $('filterStatus').value, location: curLoc, query: normStr($('search').value),
-      exportStatus: $('filterExport').value, exportStatusOf: function (r) { return annOf(r).exportStatus; } });
+      exportStatus: $('filterExport').value, exportStatusOf: function (r) { return annOf(r).exportStatus; },
+      pt: $('filterPT').value, ptOf: function (r) { return stockPTsForRow(r, stockIndex); } });
     $('rowCount').textContent = 'Menampilkan ' + fmt(list.length) + ' dari ' + fmt(baseRes.length) + ' baris (filter tanggal/sesi di atas, ditambah filter di sini).';
     var tbody = $('detailBody');
     tbody.innerHTML = '';
@@ -757,10 +1131,13 @@
       function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
       td(r.item); td(r.description || '-'); td(r.barcode || '-'); td(r.location); td(r.inspector || '-'); td(r.file || '-');
       td(fmt(r.qtySO), 'num');
-      td(r.qtySistemBin == null ? '-' : fmt(r.qtySistemBin), 'num');
+      var binPT = stockIndex && stockIndex.byBinPT ? stockIndex.byBinPT[r.item + '|' + normKey(r.location)] : null;
+      td(r.qtySistemBin == null ? '-' : formatQtyPT(r.qtySistemBin, binPT), 'num');
       td(r.selisih == null ? '-' : (r.selisih > 0 ? '+' : '') + fmt(r.selisih), 'num');
       var tdS = document.createElement('td'); tdS.appendChild(el('span', statusClass(r.status), r.status)); tr.appendChild(tdS);
-      td(fmt(r.qtySistemTotal), 'num');
+      td(keteranganForRow(r, zoneAvailableFor));
+      var totPT = stockIndex && stockIndex.byItemPT ? stockIndex.byItemPT[r.item] : null;
+      td(formatQtyPT(r.qtySistemTotal, totPT), 'num');
       td(r.uomSistem || '-');
       var ann = annOf(r);
       var tdE = document.createElement('td');
@@ -781,7 +1158,7 @@
   }
 
   // ---------- Semua Item Stock ----------
-  var stockFilter = '', stockSearch = '', stockPage = 0;
+  var stockFilter = '', stockSearch = '', stockPage = 0, stockPT = '';
   var STOCK_PAGE_SIZE = 50;
 
   function renderStockList() {
@@ -800,6 +1177,7 @@
     var filtered = list.filter(function (r) {
       if (stockFilter === 'SUDAH' && !r.sudahSO) return false;
       if (stockFilter === 'BELUM' && r.sudahSO) return false;
+      if (stockPT && r.pts.indexOf(stockPT) === -1) return false;
       if (q && r.item.toLowerCase().indexOf(q) === -1 && r.description.toLowerCase().indexOf(q) === -1) return false;
       return true;
     });
@@ -817,7 +1195,7 @@
       var tr = document.createElement('tr');
       function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
       td(r.item); td(r.description || '-');
-      td(fmt(r.totalQty), 'num'); td(fmt(r.binCount), 'num');
+      td(formatQtyPT(r.totalQty, r.totalPT), 'num'); td(fmt(r.binCount), 'num');
       var tdS = document.createElement('td');
       tdS.appendChild(el('span', r.sudahSO ? 'badge cocok' : 'badge belum', r.sudahSO ? 'Sudah di-SO' : 'Belum di-SO'));
       tr.appendChild(tdS);
@@ -854,10 +1232,11 @@
 
   function exportCSV() {
     // Export mengikuti SEMUA filter yang sedang tampil di tabel detail
-    // (tanggal/sesi + status + lokasi + pencarian + status export).
+    // (tanggal/sesi + status + lokasi + pencarian + status export + PT).
     var res = filterDetailRows(resultsForSummary(), { status: $('filterStatus').value, location: $('filterLocation').value,
       query: normStr($('search').value), exportStatus: $('filterExport').value,
-      exportStatusOf: function (r) { return annOf(r).exportStatus; } });
+      exportStatusOf: function (r) { return annOf(r).exportStatus; },
+      pt: $('filterPT').value, ptOf: function (r) { return stockPTsForRow(r, stockIndex); } });
     if (!res.length) return;
     // Baris "Sudah di-export" yang ikut ter-export ulang TANPA perubahan:
     // minta konfirmasi dulu supaya tidak dobel tanpa sengaja.
@@ -866,7 +1245,12 @@
     var batchId = nextBatchId(exportBatches, todayLocal());
     var sessById = {};
     sessions.forEach(function (s) { sessById[s.id] = s; });
-    var csv = buildExportCSV(res, sessById, batchId, annOf);
+    var csv = buildExportCSV(res, sessById, batchId, annOf, function (r) {
+      return {
+        bin: stockIndex && stockIndex.byBinPT ? stockIndex.byBinPT[r.item + '|' + normKey(r.location)] : null,
+        total: stockIndex && stockIndex.byItemPT ? stockIndex.byItemPT[r.item] : null
+      };
+    }, function (r) { return keteranganForRow(r, zoneAvailableFor); });
     var blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = 'hasil-stock-opname-' + batchId + '.csv';
@@ -878,6 +1262,14 @@
   // baris so_results yang ikut ter-export. File SUDAH terunduh sebelum fungsi
   // ini dipanggil; bila pencatatan gagal, file tetap ada tapi status tidak
   // tersimpan — tampilkan peringatan jelas, jangan diam-diam menganggap tercatat.
+  // Catat export ke Supabase: 1 baris di so_exports + stempel batch pada tiap
+  // baris so_results yang ikut ter-export + alokasi pemakaian stock zone
+  // (so_zone_allocations). File SUDAH terunduh sebelum fungsi ini dipanggil;
+  // bila pencatatan gagal, file tetap ada tapi status tidak tersimpan —
+  // tampilkan peringatan jelas, jangan diam-diam menganggap tercatat.
+  // Pemakaian zone HANYA tercatat bila export ini tercatat: alokasi dihitung dari
+  // anotasi SEBELUM export ini, jadi export ulang baris SUDAH tanpa perubahan
+  // menghasilkan alokasi 0 (tidak dobel).
   function recordExport(batchId, rows) {
     if (!sbReady) {
       showStatus('File terunduh, tetapi status export gagal tersimpan — Supabase belum terhubung. Baris tetap tampil sebagai "Belum di-export".', true);
@@ -886,6 +1278,11 @@
     var exportedAt = new Date().toISOString();
     var fileNames = [];
     rows.forEach(function (r) { if (fileNames.indexOf(r.file) === -1) fileNames.push(r.file); });
+    var sessById = {};
+    sessions.forEach(function (s) { sessById[s.id] = s; });
+    // Alokasi dihitung dari ledger yang sudah tercatat + index zone gabungan:
+    // yang bisa diambil dijepit pada sisa stock zone item itu.
+    var allocs = zoneAllocationsForExport(rows, sessById, zoneStockIndex, zoneAllocations, 'MODA/TATYA');
     sb.from('so_exports').insert({ batch_id: batchId, exported_at: exportedAt, row_count: rows.length, file_names: fileNames.join(', ') }).then(function (res) {
       if (res.error) throw new Error(res.error.message);
       var chain = Promise.resolve();
@@ -897,12 +1294,34 @@
       });
       return chain;
     }).then(function () {
+      if (!allocs.length) return;
+      return sb.from('so_zone_allocations').insert(allocs.map(function (a) {
+        return { batch_id: batchId, item_no: a.item, location: a.location, zone: a.zone, qty: a.qty, allocated_at: exportedAt };
+      })).then(function (r) {
+        if (r.error) {
+          if (isMissingTableError(r.error, 'so_zone_allocations')) throw new Error('ZONE: tabel so_zone_allocations belum ada — jalankan supabase/migration-zone-allocations.sql di Supabase SQL Editor.');
+          throw new Error('ZONE: ' + r.error.message);
+        }
+      });
+    }).then(function () {
       exportBatches.push(batchId);
       rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; });
+      allocs.forEach(function (a) { zoneAllocations.push({ batchId: batchId, item: a.item, location: a.location, zone: a.zone, qty: a.qty, allocatedAt: exportedAt }); });
       refresh();
-      showStatus('Export ' + batchId + ' tersimpan: ' + rows.length + ' baris ditandai "Sudah di-export".', false);
+      showStatus('Export ' + batchId + ' tersimpan: ' + rows.length + ' baris ditandai "Sudah di-export"' + (allocs.length ? ' dan stock zone berkurang ' + allocs.length + ' alokasi.' : '.'), false);
     }).catch(function (err) {
-      showStatus('File terunduh, tetapi status export gagal tersimpan — periksa koneksi' + (err && err.message ? ': ' + err.message : '') + '. Bila tabel so_exports belum ada, jalankan supabase/migration-export-status.sql di Supabase SQL Editor.', true);
+      var msg = err && err.message ? err.message : '';
+      if (msg.indexOf('ZONE:') === 0) {
+        // Status export SUDAH tercatat di Supabase (so_exports + stempel baris);
+        // hanya pemakaian zone yang gagal. Samakan tampilan dengan Supabase
+        // untuk status export, tapi ledger zone tetap belum berkurang.
+        exportBatches.push(batchId);
+        rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; });
+        refresh();
+        showStatus('File terunduh dan status export tersimpan, tetapi pemakaian stock zone GAGAL tercatat' + msg.slice(5) + ' Ketersediaan zone di tabel belum berkurang.', true);
+      } else {
+        showStatus('File terunduh, tetapi status export gagal tersimpan — periksa koneksi' + (msg ? ': ' + msg : '') + '. Bila tabel so_exports belum ada, jalankan supabase/migration-export-status.sql di Supabase SQL Editor.', true);
+      }
     });
   }
 
@@ -914,7 +1333,8 @@
     if (!sbReady) { showStatus('Reset dibatalkan — Supabase belum terhubung. Data di halaman ini hanya tampil di sesi ini; muat ulang halaman untuk keadaan kosong.', true); return; }
     var summary = buildResetSummary({
       baseline: stockIndex ? { totalRows: stockIndex.totalRows, distinctItems: stockIndex.distinctItems } : null,
-      sessions: sessions, resultCount: allResults.length, exportBatches: exportBatches
+      sessions: sessions, resultCount: allResults.length, exportBatches: exportBatches,
+      zoneAllocations: zoneAllocations
     });
     if (!window.confirm(resetConfirmText(summary))) return;
     var failed = [];
@@ -924,8 +1344,9 @@
         return sb.from(t.table).delete().not(t.column, 'is', null);
       }).then(function (res) {
         if (res.error) {
-          // so_exports boleh belum ada (migrasi belum diterapkan) — anggap sudah kosong.
-          if (t.table === 'so_exports' && isMissingTableError(res.error)) return;
+          // so_exports / so_zone_allocations boleh belum ada (migrasi belum
+          // diterapkan) — anggap sudah kosong.
+          if ((t.table === 'so_exports' || t.table === 'so_zone_allocations') && isMissingTableError(res.error)) return;
           failed.push(t.table);
         }
       }).catch(function () { failed.push(t.table); });
@@ -936,20 +1357,74 @@
         loadFromSupabase(); loadExportBatches();
         return;
       }
-      stockIndex = null; baselineMeta = null;
+      stockIndex = null; stockIndexes = { Lyra: null, MNH: null }; baselineMetas = { Lyra: null, MNH: null };
+      zoneStockIndexes = { Lyra: null, MNH: null }; zoneStockIndex = null; zoneAllocations = []; zoneMetas = { Lyra: null, MNH: null };
       sessions = []; allResults = [];
       exportBatches = []; exportAnn = {};
-      stockFilter = ''; stockSearch = ''; stockPage = 0;
-      var sf = $('stockFile'); if (sf) sf.value = '';
+      stockFilter = ''; stockSearch = ''; stockPage = 0; stockPT = '';
+      var sfL = $('stockFileLyra'); if (sfL) sfL.value = '';
+      var sfM = $('stockFileMnh'); if (sfM) sfM.value = '';
+      var zfL = $('zoneFileLyra'); if (zfL) zfL.value = '';
+      var zfM = $('zoneFileMnh'); if (zfM) zfM.value = '';
       var sof = $('soFiles'); if (sof) sof.value = '';
-      $('stockFileName').textContent = 'Belum ada baseline';
+      $('stockFileNameLyra').textContent = 'Belum ada baseline Lyra';
+      $('stockFileNameMnh').textContent = 'Belum ada baseline MNH';
+      $('zoneFileNameLyra').textContent = 'Belum ada file zone Lyra';
+      $('zoneFileNameMnh').textContent = 'Belum ada file zone MNH';
       $('soFileName').textContent = 'Belum ada file dipilih — pilih file CSV hasil SO';
       refresh();
       showStatus('Semua data sudah dihapus. Dashboard kembali kosong — upload baseline dan file SO dari nol.', false);
     });
   }
 
-  function onStockFile(file) {
+  // ---------- File zone MODA/TATYA (opsional) ----------
+  // File zone formatnya sama dengan file item bin location, cuma beda ZONE.
+  // Index-nya dipakai untuk ketersediaan stock LEBIH (stock awal zone).
+  // File DITOLAK bila Zone Code-nya bukan MODA/TATYA — supaya file Lyra/MNH
+  // (zona SENTUL) tidak tidak sengaja di-upload sebagai file zone.
+  function renderZoneInfo() {
+    var elx = $('zoneInfo');
+    if (!elx) return;
+    if (!zoneStockIndex) { elx.textContent = 'Zone: belum dimuat — keterangan LEBIH menampilkan "file zone belum dimuat".'; return; }
+    var parts = [];
+    if (zoneMetas.Lyra) parts.push('Lyra ' + fmt(zoneStockIndexes.Lyra.totalRows) + ' baris');
+    if (zoneMetas.MNH) parts.push('MNH ' + fmt(zoneStockIndexes.MNH.totalRows) + ' baris');
+    elx.textContent = 'Zone MODA/TATYA gabungan (' + parts.join(' + ') + '): ' +
+      fmt(zoneStockIndex.totalRows) + ' baris, ' + fmt(zoneStockIndex.distinctItems) + ' item. Ketersediaan = stock awal − pemakaian export.';
+  }
+
+  function onZoneFile(file, pt) {
+    if (!file) return;
+    if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); return; }
+    var reader = new FileReader();
+    reader.onload = function (e) {
+      try {
+        var wb = XLSX.read(e.target.result, { type: 'array' });
+        var ws = wb.Sheets[wb.SheetNames[0]];
+        var rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+        var zones = distinctZoneCodes(rows);
+        if (!zones.some(function (z) { var u = z.toUpperCase(); return u.indexOf('MODA') !== -1 || u.indexOf('TATYA') !== -1; })) {
+          showStatus('File zone ditolak: Zone Code di file ini ' + (zones.length ? zones.join(', ') : '(tidak ada)') + ' — bukan MODA/TATYA. Pastikan file yang di-upload adalah file zone MODA/TATYA.', true);
+          return;
+        }
+        var idx = buildStockIndex(rows);
+        if (idx.error) { showStatus(idx.error, true); return; }
+        zoneStockIndexes[pt] = idx;
+        zoneMetas[pt] = { fileName: file.name, uploadedAt: new Date().toISOString(), totalRows: idx.totalRows };
+        $(pt === 'Lyra' ? 'zoneFileNameLyra' : 'zoneFileNameMnh').textContent = file.name;
+        rebuildMergedZone();
+        showStatus('File zone ' + pt + ' MODA/TATYA dimuat: ' + fmt(idx.totalRows) + ' baris, ' + fmt(idx.distinctItems) + ' item. Menyimpan ke Supabase...', false);
+        saveBaseline(file.name, idx, pt, true).then(function (ok) {
+          if (ok) showStatus('File zone ' + pt + ' tersimpan di Supabase. Keterangan LEBIH kini menampilkan ketersediaan zone.', false);
+          else showStatus('File zone ' + pt + ' tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase. Upload ulang setelah Supabase terhubung.', true);
+          refresh();
+        });
+      } catch (err) { showStatus('Gagal membaca file zone: ' + err.message, true); }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function onStockFile(file, pt) {
     if (!file) return;
     if (typeof XLSX === 'undefined') { showStatus('Pustaka SheetJS belum termuat. Periksa koneksi internet lalu muat ulang halaman.', true); return; }
     var reader = new FileReader();
@@ -960,14 +1435,16 @@
         var rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
         var idx = buildStockIndex(rows);
         if (idx.error) { showStatus(idx.error, true); return; }
-        stockIndex = idx;
-        baselineMeta = { fileName: file.name, uploadedAt: new Date().toISOString(), totalRows: idx.totalRows };
-        $('stockFileName').textContent = file.name;
-        renderBaselineInfo();
-        showStatus('Baseline dimuat: ' + fmt(idx.totalRows) + ' baris, ' + fmt(idx.distinctItems) + ' item, ' + fmt(idx.distinctBins) + ' bin. Menyimpan baseline ke Supabase...', false);
-        saveBaseline(file.name, idx).then(function (ok) {
-          if (ok) showStatus('Baseline tersimpan di Supabase. Sekarang upload file CSV hasil SO — tiap file langsung masuk sebagai 1 sesi.', false);
-          else showStatus('Baseline tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase (tabel so_stores belum ada / belum terhubung). Upload baseline ulang setelah schema.sql dijalankan.', true);
+        stockIndexes[pt] = idx;
+        baselineMetas[pt] = { fileName: file.name, uploadedAt: new Date().toISOString(), totalRows: idx.totalRows };
+        rebuildMergedStock();
+        $(pt === 'Lyra' ? 'stockFileNameLyra' : 'stockFileNameMnh').textContent = file.name;
+        // Baseline berubah -> hitung ulang sesi lama terhadap baseline gabungan.
+        recomputeAllResults(allResults, sessions, stockIndex);
+        showStatus('Baseline ' + pt + ' dimuat: ' + fmt(idx.totalRows) + ' baris, ' + fmt(idx.distinctItems) + ' item, ' + fmt(idx.distinctBins) + ' bin. Menyimpan baseline ke Supabase...', false);
+        saveBaseline(file.name, idx, pt).then(function (ok) {
+          if (ok) showStatus('Baseline ' + pt + ' tersimpan di Supabase. Sekarang upload file CSV hasil SO — tiap file langsung masuk sebagai 1 sesi.', false);
+          else showStatus('Baseline ' + pt + ' tampil di halaman ini, tetapi GAGAL tersimpan ke Supabase (tabel so_stores belum ada / belum terhubung). Upload baseline ulang setelah schema.sql dijalankan.', true);
           refresh();
         });
       } catch (err) { showStatus('Gagal membaca file stock: ' + err.message, true); }
@@ -1009,15 +1486,20 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
-    $('stockFile').addEventListener('change', function (e) { onStockFile(e.target.files[0]); });
+    $('stockFileLyra').addEventListener('change', function (e) { onStockFile(e.target.files[0], 'Lyra'); });
+    $('stockFileMnh').addEventListener('change', function (e) { onStockFile(e.target.files[0], 'MNH'); });
+    $('zoneFileLyra').addEventListener('change', function (e) { onZoneFile(e.target.files[0], 'Lyra'); });
+    $('zoneFileMnh').addEventListener('change', function (e) { onZoneFile(e.target.files[0], 'MNH'); });
     $('soFiles').addEventListener('change', function (e) { onSoFiles(e.target.files); });
     $('filterDate').addEventListener('change', refresh);
     $('filterSession').addEventListener('change', refresh);
     $('filterStatus').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('filterLocation').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('filterExport').addEventListener('change', function () { renderTable(resultsForSummary()); });
+    $('filterPT').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('search').addEventListener('input', function () { renderTable(resultsForSummary()); });
     $('stockFilter').addEventListener('change', function (e) { stockFilter = e.target.value; stockPage = 0; renderStockList(); });
+    $('stockPTFilter').addEventListener('change', function (e) { stockPT = e.target.value; stockPage = 0; renderStockList(); });
     $('stockSearch').addEventListener('input', function (e) { stockSearch = e.target.value; stockPage = 0; renderStockList(); });
     $('stockPrevBtn').addEventListener('click', function () { if (stockPage > 0) { stockPage--; renderStockList(); } });
     $('stockNextBtn').addEventListener('click', function () { stockPage++; renderStockList(); });

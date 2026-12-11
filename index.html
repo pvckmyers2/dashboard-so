@@ -70,7 +70,7 @@
 <body>
 <header>
   <h1>Dashboard SO — Stock Opname vs Stock Sistem</h1>
-  <p>Baseline stock di-upload sekali sebagai acuan. File hasil SO masuk berkali-kali sepanjang hari — tiap file langsung jadi 1 sesi dan tersimpan, tetap bisa dilihat besok.</p>
+  <p>Baseline stock Lyra dan MNH di-upload sebagai acuan (boleh satu dulu, boleh dua-duanya). File hasil SO masuk berkali-kali sepanjang hari — tiap file langsung jadi 1 sesi dan tersimpan, tetap bisa dilihat besok.</p>
 </header>
 <main>
   <div id="sbStatus" class="sb-status">Menghubungkan ke Supabase...</div>
@@ -80,22 +80,46 @@
     <h2>Upload File</h2>
     <div class="upload-grid">
       <div class="upload-box">
-        <label for="stockFile">1. Baseline stock (.xlsx) — upload sekali</label>
-        <p>File <b>item bin location</b> — berisi kolom Item No., Description, Quantity, Bin Code, dan Unit of Measure Code. Disimpan sebagai acuan, tidak perlu upload ulang besok.</p>
-        <input type="file" id="stockFile" accept=".xlsx,.xls">
-        <p class="file-name" id="stockFileName">Belum ada baseline</p>
-        <p class="info-line" id="baselineInfo">Baseline belum di-upload.</p>
+        <label for="stockFileLyra">1a. Baseline Lyra (SENTUL)</label>
+        <p>File <b>item bin location Lyra zone SENTUL</b> — berisi kolom Item No., Description, Quantity, Bin Code, dan Unit of Measure Code. Disimpan sebagai acuan, tidak perlu upload ulang besok.</p>
+        <input type="file" id="stockFileLyra" accept=".xlsx,.xls">
+        <p class="file-name" id="stockFileNameLyra">Belum ada baseline Lyra</p>
+        <p class="info-line" id="baselineInfoLyra">Lyra: belum di-upload.</p>
       </div>
       <div class="upload-box">
+        <label for="stockFileMnh">1b. Baseline MNH (SENTUL)</label>
+        <p>File <b>item bin location MNH zone SENTUL</b> — format kolom sama dengan Lyra (dibaca berdasarkan nama kolom, jadi urutan kolom boleh beda). Disimpan sebagai acuan, tidak perlu upload ulang besok.</p>
+        <input type="file" id="stockFileMnh" accept=".xlsx,.xls">
+        <p class="file-name" id="stockFileNameMnh">Belum ada baseline MNH</p>
+        <p class="info-line" id="baselineInfoMnh">MNH: belum di-upload.</p>
+      </div>
+      <div class="upload-box" style="grid-column: 1 / -1">
         <label for="soFiles">2. File hasil SO (.csv) — masuk berkali-kali</label>
         <p>File PI*.csv hasil Stock Opname — berisi kolom Barcode, ProductName, Inspector, Location, Quantity, UoM. Tiap file langsung dihitung dan disimpan sebagai 1 sesi.</p>
         <input type="file" id="soFiles" accept=".csv" multiple>
         <p class="file-name" id="soFileName">Belum ada file dipilih — pilih file CSV hasil SO</p>
       </div>
+      <div class="upload-box">
+        <label for="zoneFileLyra">3a. Stock Zone Lyra (MODA/TATYA)</label>
+        <p>File <b>item bin location Lyra zone MODA/TATYA</b> (.xlsx) — sumber ambilan baris LEBIH. File ditolak bila Zone Code-nya bukan MODA/TATYA.</p>
+        <input type="file" id="zoneFileLyra" accept=".xlsx,.xls">
+        <p class="file-name" id="zoneFileNameLyra">Belum ada file zone Lyra</p>
+      </div>
+      <div class="upload-box">
+        <label for="zoneFileMnh">3b. Stock Zone MNH (MODA/TATYA)</label>
+        <p>File <b>item bin location MNH zone MODA/TATYA</b> (.xlsx) — sumber ambilan baris LEBIH. File ditolak bila Zone Code-nya bukan MODA/TATYA.</p>
+        <input type="file" id="zoneFileMnh" accept=".xlsx,.xls">
+        <p class="file-name" id="zoneFileNameMnh">Belum ada file zone MNH</p>
+      </div>
+      <div class="upload-box" style="grid-column: 1 / -1">
+        <p class="info-line" id="zoneInfo">Zone: belum dimuat — keterangan LEBIH menampilkan "file zone belum dimuat".</p>
+      </div>
     </div>
+    <p class="info-line" id="baselineInfo">Baseline belum di-upload.</p>
     <ol class="steps">
-      <li>Upload file baseline stock (.xlsx) sekali sebagai acuan.</li>
+      <li>Upload file baseline stock (.xlsx) Lyra dan MNH zone SENTUL sekali sebagai acuan — boleh satu dulu, boleh dua-duanya.</li>
       <li>Upload file CSV hasil SO kapan saja sepanjang hari — boleh 1 file atau banyak sekaligus. Hasilnya langsung muncul dan tersimpan.</li>
+      <li>Upload file stock zone MODA/TATYA Lyra dan MNH — dipakai untuk ketersediaan stock baris LEBIH.</li>
       <li>Besok, buka lagi dashboard ini: baseline dan semua sesi SO kemarin tetap tampil. Pilih tanggal SO untuk melihat hari tertentu.</li>
     </ol>
     <div class="reset-zone">
@@ -166,13 +190,18 @@
           <option value="SUDAH">Sudah di-export</option>
           <option value="BERUBAH">Ada perubahan</option>
         </select>
+        <select id="filterPT">
+          <option value="">Semua PT</option>
+          <option value="Lyra">Lyra</option>
+          <option value="MNH">MNH</option>
+        </select>
         <input type="search" id="search" placeholder="Cari Item No., deskripsi, atau barcode...">
         <button id="exportBtn" type="button">Export CSV</button>
       </div>
       <p class="info-line" id="rowCount"></p>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Item No.</th><th>Deskripsi</th><th>Barcode</th><th>Lokasi</th><th>Inspector</th><th>File SO</th><th class="num">Qty SO</th><th class="num">Qty Sistem di Bin</th><th class="num">Selisih</th><th>Status</th><th class="num">Qty Sistem Total</th><th>UoM Sistem</th><th>Status Export</th></tr></thead>
+          <thead><tr><th>Item No.</th><th>Deskripsi</th><th>Barcode</th><th>Lokasi</th><th>Inspector</th><th>File SO</th><th class="num">Qty SO</th><th class="num">Qty Sistem di Bin</th><th class="num">Selisih</th><th>Status</th><th>Keterangan</th><th class="num">Qty Sistem Total</th><th>UoM Sistem</th><th>Status Export</th></tr></thead>
           <tbody id="detailBody"></tbody>
         </table>
       </div>
@@ -187,6 +216,11 @@
           <option value="">Semua item</option>
           <option value="SUDAH">Sudah di-SO</option>
           <option value="BELUM">Belum di-SO</option>
+        </select>
+        <select id="stockPTFilter">
+          <option value="">Semua PT</option>
+          <option value="Lyra">Lyra</option>
+          <option value="MNH">MNH</option>
         </select>
         <input type="search" id="stockSearch" placeholder="Cari Item No. atau deskripsi...">
         <button id="stockPrevBtn" type="button">‹ Sebelumnya</button>
@@ -212,8 +246,12 @@
       <li><b>ITEM TIDAK ADA</b> — item tidak ditemukan sama sekali di file stock.</li>
       <li>Kunci pencocokan: <b>ProductName di CSV = Item No. di stock</b> (awalan huruf C di depan kode dibuang, contoh C400110377 → 400110377) dan <b>Location di CSV = Bin Code di stock</b>. Barcode tidak dipakai sebagai kunci.</li>
       <li>Kolom <b>Qty Sistem Total</b> menunjukkan total qty item tersebut di semua bin — berguna bila satu item tersebar di banyak bin.</li>
-      <li><b>Semua Item Stock</b> menampilkan seluruh item baseline (2.991 item), satu baris per Item No., dengan tanda <b>Sudah di-SO</b> atau <b>Belum di-SO</b>. Status Sudah/Belum mengikuti filter tanggal/sesi di atas — bila filter dipersempit ke satu tanggal/sesi, hanya SO pada lingkup itu yang dihitung.</li>
-      <li><b>Export CSV</b> mengeluarkan persis baris yang sedang tampil di Tabel Detail Perbandingan — mengikuti filter tanggal/sesi, status, lokasi, pencarian, dan status export.</li>
+      <li><b>Baseline 2 PT:</b> stock Lyra dan MNH digabung sebagai acuan. Per pasangan (item, bin), qty sistem dijumlahkan dari kedua PT dan rinciannya ditampilkan, contoh "415 (Lyra 410 + MNH 5)". Item yang sama boleh ada di dua PT (biasanya beda rak). Baseline lama yang hanya Lyra tetap jalan — MNH bisa di-upload belakangan.</li>
+      <li><b>Filter PT</b> (di Tabel Detail dan di Semua Item Stock): Semua PT / Lyra / MNH. Baris tampil bila stock-nya mencakup PT yang dipilih; baris tanpa PT (misal TIDAK ADA DI BIN) hanya tampil di "Semua PT". Export CSV menghormati filter ini dan menyertakan kolom rincian PT.</li>
+      <li><b>Semua Item Stock</b> menampilkan seluruh item baseline gabungan (Lyra + MNH), satu baris per Item No., dengan tanda <b>Sudah di-SO</b> atau <b>Belum di-SO</b>. Status Sudah/Belum mengikuti filter tanggal/sesi di atas — bila filter dipersempit ke satu tanggal/sesi, hanya SO pada lingkup itu yang dihitung.</li>
+      <li><b>Keterangan</b> (di samping Status, di tabel dan di CSV): <b>KURANG</b> → "Diproses di ERP"; <b>LEBIH</b> → "Ambil stock dari ZONE MODA/TATYA: X" dengan X = sisa stock zone item itu apa adanya (misal 8; bila 0, tulis 0). Pembaca membandingkan angka itu dengan kolom Selisih — bila angka zone lebih kecil dari selisih, itu artinya memang barangnya selisih; <b>COCOK</b> / <b>TIDAK ADA DI BIN</b> / <b>ITEM TIDAK ADA</b> → "—" (tidak ada tindakan).</li>
+      <li><b>Stock zone berkurang setiap export:</b> tiap export baris LEBIH mengurangi stock zone item itu sebesar selisihnya (koreksi bila ada perubahan; bila kebutuhan berkurang, stock kembali ke zone). Yang bisa diambil dijepit pada stock zone yang tersedia: bila zone 8 dan selisih +63, yang terpakai 8, dan 55 sisanya tetap selisih — bukan diambil dari ketiadaan. Stock awal zone = gabungan file zone Lyra + MNH MODA/TATYA. Pemakaian tercatat di tabel <b>so_zone_allocations</b> (lihat supabase/migration-zone-allocations.sql) supaya bertahan besok. Ketersediaan yang tampil = stock awal zone − pemakaian export sebelumnya. Bila file zone belum dimuat, keterangan LEBIH berbunyi "file zone belum dimuat" — tidak ada angka yang dikarang.</li>
+      <li><b>Export CSV</b> mengeluarkan persis baris yang sedang tampil di Tabel Detail Perbandingan — mengikuti filter tanggal/sesi, status, lokasi, pencarian, status export, dan PT.</li>
       <li><b>Status Export</b> menempel di tiap baris: <b>Belum di-export</b> (belum pernah keluar), <b>Sudah di-export</b> (pernah ikut ter-export, lengkap dengan jamnya), <b>Ada perubahan</b> (hasil SO terbaru untuk item+bin yang sama selisihnya berbeda dari yang terakhir di-export — ditampilkan "dulu −3 → kini 0"). Bila hasil baru selisihnya sama dengan yang terakhir di-export, status tetap "Sudah di-export". Baris yang sudah di-export dan ikut ter-export ulang tanpa perubahan akan diminta konfirmasi dulu.</li>
       <li>Tiap export diberi nomor batch <b>EXP-YYYYMMDD-NNN</b> (berurutan per hari) — nama file jadi <b>hasil-stock-opname-EXP-20261211-001.csv</b> dan CSV berisi kolom <b>Export Batch</b>, <b>Selisih Terakhir di-Export</b>, dan <b>Koreksi</b> (selisih baru − selisih terakhir di-export). Status export tersimpan di Supabase (tabel <b>so_exports</b> + kolom di <b>so_results</b>, lihat supabase/migration-export-status.sql) — sebelum migrasi itu dijalankan, file tetap terunduh tetapi statusnya belum bisa tersimpan permanen.</li>
       <li><b>Reset — Hapus Semua Data</b> (di kartu Upload File) menghapus baseline, semua sesi SO, semua hasil, dan riwayat export dari Supabase. Tombol ini selalu meminta konfirmasi yang menampilkan jumlah data yang akan dihapus — penghapusan hanya jalan setelah dikonfirmasi, dan tidak bisa dibatalkan.</li>

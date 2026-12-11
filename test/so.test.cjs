@@ -224,14 +224,15 @@ check('data asli: SUDAH 0', allResults.filter((r) => realAnn[so.exportRowKey(r)]
 // 6. Reset / Hapus Semua Data (hanya logika — TIDAK menghapus Supabase)
 console.log('== 6. Reset hapus semua data ==');
 const resetTargets = so.resetTableTargets();
-check('reset: 4 tabel', resetTargets.length, 4);
-check('reset: urutan tabel', resetTargets.map((t) => t.table), ['so_results', 'so_sessions', 'so_stores', 'so_exports']);
+check('reset: 5 tabel', resetTargets.length, 5);
+check('reset: urutan tabel', resetTargets.map((t) => t.table), ['so_results', 'so_sessions', 'so_stores', 'so_exports', 'so_zone_allocations']);
 check('reset: tidak ada tabel fc_*', resetTargets.some((t) => t.table.indexOf('fc_') === 0), false);
 check('reset: kolom filter so_results', resetTargets[0].column, 'session_id');
 check('reset: kolom filter so_sessions', resetTargets[1].column, 'id');
 check('reset: kolom filter so_stores', resetTargets[2].column, 'key');
 check('reset: kolom filter so_exports', resetTargets[3].column, 'batch_id');
-const fullState = { baseline: { totalRows: 5445, distinctItems: 2991 }, sessions: sessions, resultCount: allResults.length, exportBatches: ['EXP-20261211-001', 'EXP-20261211-002'] };
+check('reset: kolom filter so_zone_allocations', resetTargets[4].column, 'batch_id');
+const fullState = { baseline: { totalRows: 5445, distinctItems: 2991 }, sessions: sessions, resultCount: allResults.length, exportBatches: ['EXP-20261211-001', 'EXP-20261211-002'], zoneAllocations: [{ item: '200457120', qty: 63 }, { item: '200457120', qty: -43 }] };
 const rs = so.buildResetSummary(fullState);
 check('reset: baseline ada', rs.baselineAda, true);
 check('reset: baris baseline', rs.baselineBaris, 5445);
@@ -239,22 +240,287 @@ check('reset: item baseline', rs.baselineItem, 2991);
 check('reset: jumlah sesi', rs.sesiCount, 4);
 check('reset: jumlah hasil', rs.hasilCount, 31);
 check('reset: jumlah export', rs.exportCount, 2);
+check('reset: jumlah alokasi zone', rs.zoneCount, 2);
 const rsText = so.resetConfirmText(rs);
 check('reset: teks konfirmasi berisi 5.445', rsText.indexOf('5.445') !== -1, true);
 check('reset: teks konfirmasi berisi 4 sesi', rsText.indexOf('4 sesi') !== -1, true);
 check('reset: teks konfirmasi berisi 31 baris', rsText.indexOf('31 baris') !== -1, true);
 check('reset: teks konfirmasi berisi 2 batch', rsText.indexOf('2 batch') !== -1, true);
+check('reset: teks konfirmasi berisi 2 alokasi', rsText.indexOf('2 alokasi') !== -1, true);
 check('reset: teks konfirmasi berisi tidak bisa dibatalkan', rsText.indexOf('TIDAK BISA DIBATALKAN') !== -1, true);
-const rsEmpty = so.buildResetSummary({ baseline: null, sessions: [], resultCount: 0, exportBatches: [] });
+const rsEmpty = so.buildResetSummary({ baseline: null, sessions: [], resultCount: 0, exportBatches: [], zoneAllocations: [] });
 check('reset: kosong baseline tidak ada', rsEmpty.baselineAda, false);
 check('reset: kosong 0 sesi', rsEmpty.sesiCount, 0);
 check('reset: kosong 0 hasil', rsEmpty.hasilCount, 0);
 check('reset: kosong 0 export', rsEmpty.exportCount, 0);
+check('reset: kosong 0 alokasi zone', rsEmpty.zoneCount, 0);
 check('reset: teks kosong baseline tidak ada', so.resetConfirmText(rsEmpty).indexOf('tidak ada') !== -1, true);
 check('reset: error tabel tidak ada (kode 42P01)', so.isMissingTableError({ code: '42P01', message: 'relation "public.so_exports" does not exist' }), true);
 check('reset: error tabel tidak ada (pesan)', so.isMissingTableError({ message: 'relation "public.so_exports" does not exist' }), true);
+check('reset: error tabel zone tidak ada', so.isMissingTableError({ message: 'relation "public.so_zone_allocations" does not exist' }, 'so_zone_allocations'), true);
+check('reset: error tabel lain bukan tabel zone', so.isMissingTableError({ message: 'relation "public.so_exports" does not exist' }, 'so_zone_allocations'), false);
 check('reset: error lain bukan tabel hilang', so.isMissingTableError({ code: '42501', message: 'permission denied' }), false);
 check('reset: tanpa error bukan tabel hilang', so.isMissingTableError(null), false);
+
+// 9. Baseline 2 PT (Lyra + MNH): pemetaan kolom nama, gabung, hitung ulang
+console.log('== 9. Baseline 2 PT (Lyra + MNH) ==');
+const MNH_STOCK = path.join(DIR, 'item_bin_location_mnh_111226.xlsx');
+const mnhRows = JSON.parse(execSync(
+  `python3 -c "import openpyxl, json; wb=openpyxl.load_workbook('${MNH_STOCK}', read_only=True, data_only=True); ws=wb['Sheet1']; print(json.dumps(list(ws.iter_rows(values_only=True))))"`,
+  { maxBuffer: 64 * 1024 * 1024 }
+).toString());
+const mnh = so.buildStockIndex(mnhRows);
+const lyr = stock; // baseline lama = file Lyra (item_bin_location_111226.xlsx)
+// MNH: urutan kolom BERBEDA dari Lyra (Unit of Measure Code sebelum Zone Code).
+// Bila parser membaca berdasarkan posisi, Bin Code akan terbaca sebagai Zone Code
+// (SENTUL) sehingga distinctBins = 1. Pemetaan berdasarkan nama kolom harus benar:
+check('MNH total baris', mnh.totalRows, 1762);
+check('MNH item unik', mnh.distinctItems, 1468);
+check('MNH bin (bukan zona)', mnh.distinctBins, 124);
+check('MNH total qty', Math.round(mnh.totalQty * 10) / 10, 28864);
+check('MNH 851600/PA23 = 5', mnh.byBin['851600|PA23'], 5);
+check('MNH F0630/ACC16 = 19', mnh.byBin['F0630|ACC16'], 19);
+check('Lyra 851600/PA23 = 410', lyr.byBin['851600|PA23'], 410);
+check('Lyra 400110377/LT2H = 149', lyr.byBin['400110377|LT2H'], 149);
+check('MNH tidak punya 400110377', Object.prototype.hasOwnProperty.call(mnh.byItem, '400110377'), false);
+
+// Gabung Lyra + MNH
+const merged = so.mergeStockIndexes({ Lyra: lyr, MNH: mnh });
+check('gabung total baris', merged.totalRows, 7207);
+check('gabung item unik', merged.distinctItems, 4363);
+check('gabung bin unik', merged.distinctBins, 504);
+check('gabung total qty', Math.round(merged.totalQty * 10) / 10, 899653.6);
+check('gabung PT', merged.pts, ['Lyra', 'MNH']);
+check('gabung 851600/PA23 = 415', merged.byBin['851600|PA23'], 415);
+check('gabung 851600/PA23 rincian', merged.byBinPT['851600|PA23'], { Lyra: 410, MNH: 5 });
+check('gabung F0630/ACC16 = 21', merged.byBin['F0630|ACC16'], 21);
+check('gabung F0630/ACC16 rincian', merged.byBinPT['F0630|ACC16'], { Lyra: 2, MNH: 19 });
+check('gabung 400110377 total = 986', merged.byItem['400110377'].total, 986);
+check('gabung 400110377 rincian total', merged.byItemPT['400110377'], { Lyra: 986 });
+const overlapPairs = Object.keys(merged.byBinPT).filter((k) => merged.byBinPT[k].Lyra != null && merged.byBinPT[k].MNH != null);
+check('pasangan overlap tepat 15', overlapPairs.length, 15);
+// Hanya satu PT (dashboard tetap jalan)
+const onlyLyra = so.mergeStockIndexes({ Lyra: lyr, MNH: null });
+check('hanya Lyra: baris', onlyLyra.totalRows, 5445);
+check('hanya Lyra: item', onlyLyra.distinctItems, 2991);
+check('hanya Lyra: PT', onlyLyra.pts, ['Lyra']);
+check('hanya Lyra: tanpa rincian MNH', onlyLyra.byBinPT['851600|PA23'], { Lyra: 410 });
+const onlyMnh = so.mergeStockIndexes({ Lyra: null, MNH: mnh });
+check('hanya MNH: baris', onlyMnh.totalRows, 1762);
+check('hanya MNH: PT', onlyMnh.pts, ['MNH']);
+check('gabung kosong', so.mergeStockIndexes({ Lyra: null, MNH: null }).totalRows, 0);
+check('gabung kosong item 0', so.mergeStockIndexes({ Lyra: null, MNH: null }).distinctItems, 0);
+// Jalur simpan Supabase: compactRows -> buildStockIndexFromCompact -> gabung
+const merged2 = so.mergeStockIndexes({ Lyra: so.buildStockIndexFromCompact(lyr.compactRows), MNH: so.buildStockIndexFromCompact(mnh.compactRows) });
+check('round-trip compact: 851600/PA23 = 415', merged2.byBin['851600|PA23'], 415);
+check('round-trip compact: item unik', merged2.distinctItems, 4363);
+
+// Format rincian PT
+check('format 415 (Lyra 410 + MNH 5)', so.formatQtyPT(415, { Lyra: 410, MNH: 5 }), '415 (Lyra 410 + MNH 5)');
+check('format 149 (Lyra 149)', so.formatQtyPT(149, { Lyra: 149 }), '149 (Lyra 149)');
+check('format tanpa rincian', so.formatQtyPT(0, {}), '0');
+check('format tanpa rincian (null)', so.formatQtyPT(7, null), '7');
+check('rincian PT kosong', so.formatPTBreakdown({}), '');
+check('rincian PT satu', so.formatPTBreakdown({ MNH: 5 }), 'MNH 5');
+check('rincian PT dua', so.formatPTBreakdown({ Lyra: 410, MNH: 5 }), 'Lyra 410 + MNH 5');
+
+// PT per baris + filter PT pada 31 baris SO yang sudah ada
+const ptOfMerged = (r) => so.stockPTsForRow(r, merged);
+check('PT baris 851600/PA23', so.stockPTsForRow({ item: '851600', location: 'PA23' }, merged), ['Lyra', 'MNH']);
+check('PT baris 200387200/LT2H', so.stockPTsForRow({ item: '200387200', location: 'LT2H' }, merged), ['Lyra']);
+check('PT baris 400110377/PL 13 (tanpa PT)', so.stockPTsForRow({ item: '400110377', location: 'PL 13' }, merged), []);
+check('PT baris 356700/LT2A (tanpa PT)', so.stockPTsForRow({ item: '356700', location: 'LT2A' }, merged), []);
+check('filter PT Lyra = 29 baris', so.filterDetailRows(allResults, { pt: 'Lyra', ptOf: ptOfMerged }).length, 29);
+check('filter PT MNH = 0 baris', so.filterDetailRows(allResults, { pt: 'MNH', ptOf: ptOfMerged }).length, 0);
+check('filter PT kosong = 31 baris', so.filterDetailRows(allResults, { pt: '', ptOf: ptOfMerged }).length, 31);
+check('filter PT Lyra + KURANG', so.filterDetailRows(allResults, { status: 'KURANG', pt: 'Lyra', ptOf: ptOfMerged }).length, 10);
+
+// Hitung ulang sesi lama terhadap baseline gabungan
+const reRows = allResults.map((r) => Object.assign({}, r));
+const reSessions = sessions.map((s) => Object.assign({}, s));
+so.recomputeAllResults(reRows, reSessions, merged);
+const re319 = reRows.find((r) => r.item === '200807319');
+check('hitung ulang 200807319 total 1480 -> 1537', re319.qtySistemTotal, 1537);
+check('hitung ulang 200807319 status tetap KURANG', re319.status, 'KURANG');
+check('hitung ulang 200807319 selisih tetap -332', re319.selisih, -332);
+const rePL = reRows.find((r) => r.item === '400110377' && r.location === 'PL 13');
+check('hitung ulang 400110377/PL 13 tetap TIDAK ADA DI BIN', rePL.status, 'TIDAK ADA DI BIN');
+check('hitung ulang 400110377/PL 13 total tetap 986', rePL.qtySistemTotal, 986);
+const reSum = so.computeSummary(reRows, merged);
+check('hitung ulang ringkasan cocok tetap 14', reSum.cocok, 14);
+check('hitung ulang ringkasan kurang tetap 10', reSum.kurang, 10);
+check('hitung ulang ringkasan total 31', reSum.total, 31);
+// recomputeResultRow satu baris (dipakai saat baseline berubah)
+const oneRow = { item: '200807319', location: 'LT2H', qtySO: 671, qtySistemBin: 1003, qtySistemTotal: 1480, selisih: -332, status: 'KURANG' };
+so.recomputeResultRow(oneRow, merged);
+check('recompute satu baris total', oneRow.qtySistemTotal, 1537);
+check('recompute satu baris status', oneRow.status, 'KURANG');
+// recomputeSessionSummaries
+const sessLT2H = reSessions.find((s) => s.id === 'sess-PI20261014002-RAH-LT2.csv');
+check('recompute sesi LT2H cocok', sessLT2H.cocok, 2);
+check('recompute sesi LT2H kurang', sessLT2H.kurang, 5);
+check('recompute sesi LT2H total qty sistem', sessLT2H.totalQtySistemBin, 2240);
+
+// Semua Item Stock dengan baseline gabungan
+const mergedList = so.buildStockItemList(merged, allResults, sessions);
+check('semua item gabungan', mergedList.length, 4363);
+check('gabungan sudah di-SO tetap 29', mergedList.filter((r) => r.sudahSO).length, 29);
+check('gabungan belum di-SO', mergedList.filter((r) => !r.sudahSO).length, 4334);
+const item851600 = mergedList.find((r) => r.item === '851600');
+check('851600 total gabungan', item851600.totalQty, 424); // Lyra 419 (PA23 410 + RDH23 9) + MNH 5
+check('851600 PT', item851600.pts, ['Lyra', 'MNH']);
+check('851600 totalPT', item851600.totalPT, { Lyra: 419, MNH: 5 });
+const item319 = mergedList.find((r) => r.item === '200807319');
+check('200807319 total gabungan', item319.totalQty, 1537);
+
+// Export CSV: kolom rincian PT
+const csvPtOf = (r) => ({
+  bin: merged.byBinPT[r.item + '|' + r.location] || null,
+  total: merged.byItemPT[r.item] || null,
+});
+const csvMerged = so.buildExportCSV(allResults, sessById, 'EXP-20261211-003', (r) => ({ exportStatus: 'BELUM', lastExportedSelisih: null, koreksi: null }), csvPtOf);
+const csvMergedLines = csvMerged.replace(/^\uFEFF/, '').split('\r\n');
+check('CSV header ada Rincian PT di Bin', csvMergedLines[0].indexOf('Rincian PT di Bin') !== -1, true);
+check('CSV header ada Rincian PT Total', csvMergedLines[0].indexOf('Rincian PT Total') !== -1, true);
+check('CSV header 3 kolom terakhir tetap', csvMergedLines[0].split(',').slice(-3), ['Export Batch', 'Selisih Terakhir di-Export', 'Koreksi']);
+const line319 = csvMergedLines.find((l) => l.indexOf('200807319') === 0);
+check('CSV 200807319 rincian total Lyra 1.480 + MNH 57', line319.indexOf('Lyra 1.480 + MNH 57') !== -1, true);
+const linePL = csvMergedLines.find((l) => l.indexOf('400110377') === 0 && l.indexOf('PL 13') !== -1);
+check('CSV 400110377/PL 13 rincian total Lyra 986', linePL.indexOf('Lyra 986') !== -1, true);
+
+// 10. Keterangan + ledger stock zone MODA/TATYA (2 file zone: Lyra + MNH)
+console.log('== 10. Keterangan + ledger zone MODA/TATYA ==');
+// File SENTUL yang baru diberi nama eksplisit identik (md5) dengan file yang
+// sudah dipakai sebagai baseline — jadi baseline yang sekarang tidak berubah.
+const md5s = execSync(`md5sum ${path.join(DIR, 'item_bin_location_lyra_111226_SENTUL.xlsx')} ${STOCK} ${path.join(DIR, 'item_bin_location_mnh_111226_SENTUL.xlsx')} ${MNH_STOCK}`).toString().trim().split('\n').map((l) => l.split(' ')[0]);
+check('file Lyra SENTUL identik baseline lama (md5)', md5s[0], md5s[1]);
+check('file MNH SENTUL identik file MNH lama (md5)', md5s[2], md5s[3]);
+// Muat kedua file zone asli (read-only) via openpyxl, seperti MNH di bagian 9.
+function loadXlsxRows(p) {
+  return JSON.parse(execSync(
+    `python3 -c "import openpyxl, json; wb=openpyxl.load_workbook('${p}', read_only=True, data_only=True); ws=wb['Sheet1']; print(json.dumps(list(ws.iter_rows(values_only=True))))"`,
+    { maxBuffer: 128 * 1024 * 1024 }
+  ).toString());
+}
+const ztLyraRows = loadXlsxRows(path.join(DIR, 'item_bin_location_lyra_111226_MODA_TATYA.xlsx'));
+const ztMnhRows = loadXlsxRows(path.join(DIR, 'item_bin_location_mnh_111226_MODA_TATYA.xlsx'));
+const ztLyra = so.buildStockIndex(ztLyraRows);
+const ztMnh = so.buildStockIndex(ztMnhRows);
+// MNH MODA_TATYA urutan kolomnya BERBEDA dari Lyra — bila parser membaca
+// berdasarkan posisi, Bin Code terbaca sebagai Zone Code sehingga bin = 1.
+check('zone Lyra total baris', ztLyra.totalRows, 6455);
+check('zone Lyra item unik', ztLyra.distinctItems, 2893);
+check('zone Lyra bin', ztLyra.distinctBins, 473);
+check('zone Lyra total qty', Math.round(ztLyra.totalQty * 100) / 100, 1528784.25);
+check('zone Lyra zonanya MODA/TATYA', so.distinctZoneCodes(ztLyraRows).sort(), ['MODA', 'TATYA']);
+check('zone MNH total baris', ztMnh.totalRows, 1909);
+check('zone MNH item unik', ztMnh.distinctItems, 1632);
+check('zone MNH bin (bukan zona)', ztMnh.distinctBins, 206);
+check('zone MNH total qty', Math.round(ztMnh.totalQty * 100) / 100, 23905);
+check('zone MNH zonanya MODA/TATYA', so.distinctZoneCodes(ztMnhRows).sort(), ['MODA', 'TATYA']);
+// Gabung zone Lyra + MNH (sama seperti baseline: jumlah per item+bin, rincian PT)
+const zoneMerged = so.mergeStockIndexes({ Lyra: ztLyra, MNH: ztMnh });
+check('zone gabung total baris', zoneMerged.totalRows, 8364);
+check('zone gabung item unik', zoneMerged.distinctItems, 3772);
+check('zone gabung bin unik', zoneMerged.distinctBins, 522);
+check('zone gabung total qty', Math.round(zoneMerged.totalQty * 100) / 100, 1552689.25);
+// Ketersediaan zone untuk 5 baris LEBIH yang ada sekarang (cek induk):
+// 200457120 butuh +63 tapi zone cuma 8; 4 lainnya zone 0.
+check('zone 200457120 rincian', zoneMerged.byItemPT['200457120'], { Lyra: 8 });
+check('zone 200457120 total', zoneMerged.byItem['200457120'].total, 8);
+check('zone 400110365 total 0', zoneMerged.byItem['400110365'].total, 0);
+check('zone 204127414 total 0', zoneMerged.byItem['204127414'].total, 0);
+check('zone 530812 total 0', zoneMerged.byItem['530812'].total, 0);
+check('zone 530808 tidak ada di zone', Object.prototype.hasOwnProperty.call(zoneMerged.byItem, '530808'), false);
+// 400110377 di zone: Lyra 75 (M111 3, M231 60, M351 5, MD25 7), MNH 0 (T641 qty 0).
+check('zone 400110377 rincian', zoneMerged.byItemPT['400110377'], { Lyra: 75, MNH: 0 });
+check('zone 400110377 total', zoneMerged.byItem['400110377'].total, 75);
+check('zone 400110377/M231 = 60', zoneMerged.byBinPT['400110377|M231'], { Lyra: 60 });
+check('zone 400110377/T641 = 0', zoneMerged.byBinPT['400110377|T641'], { MNH: 0 });
+// Bin PL 13 tidak ada di keempat file — baris TIDAK ADA DI BIN tetap begitu.
+check('PL 13 tidak ada di zone', Object.keys(zoneMerged.byBinPT).some((k) => k.endsWith('|PL 13')), false);
+check('PL 13 tidak ada di baseline gabungan', Object.keys(merged.byBinPT).some((k) => k.endsWith('|PL 13')), false);
+
+// 10a. Pemetaan keterangan per status (fungsi murni, stub zone)
+const ket = so.keteranganForRow;
+check('ket KURANG', ket({ status: 'KURANG' }), 'Diproses di ERP');
+check('ket COCOK', ket({ status: 'COCOK' }), '—');
+check('ket TIDAK ADA DI BIN', ket({ status: 'TIDAK ADA DI BIN' }), '—');
+check('ket ITEM TIDAK ADA', ket({ status: 'ITEM TIDAK ADA' }), '—');
+check('ket LEBIH tanpa data zone', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }), 'Ambil stock dari ZONE MODA/TATYA — file zone belum dimuat');
+check('ket LEBIH zone undefined', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => undefined), 'Ambil stock dari ZONE MODA/TATYA — file zone belum dimuat');
+check('ket LEBIH zone null', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => null), 'Ambil stock dari ZONE MODA/TATYA: 0');
+check('ket LEBIH zone 0', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => 0), 'Ambil stock dari ZONE MODA/TATYA: 0');
+check('ket LEBIH zone cukup', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => 100), 'Ambil stock dari ZONE MODA/TATYA: 100');
+check('ket LEBIH zone pas (63=63)', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => 63), 'Ambil stock dari ZONE MODA/TATYA: 63');
+check('ket LEBIH zone lebih kecil dari selisih: tulis angkanya saja, tanpa alarm', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => 50), 'Ambil stock dari ZONE MODA/TATYA: 50');
+
+// 10b. Keterangan LEBIH dengan data zone ASLI (belum ada pemakaian export)
+const zoneAvail = (item) => so.zoneRemaining(zoneMerged, [], item);
+check('ket asli 200457120 = 8', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 8');
+check('ket asli 400110365 = 0', ket({ status: 'LEBIH', item: '400110365', selisih: 3 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
+check('ket asli 204127414 = 0', ket({ status: 'LEBIH', item: '204127414', selisih: 24 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
+check('ket asli 530812 = 0', ket({ status: 'LEBIH', item: '530812', selisih: 7 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
+check('ket asli 530808 = 0', ket({ status: 'LEBIH', item: '530808', selisih: 3 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
+// 5 baris LEBIH di data asli memang item-item itu:
+const lebihAsli = allResults.filter((r) => r.status === 'LEBIH').map((r) => r.item + ':' + r.selisih).sort();
+check('5 baris LEBIH asli', lebihAsli, ['200457120:63', '204127414:24', '400110365:3', '530808:3', '530812:7']);
+
+// 10c. Ledger: stock berkurang per export (index sintetis, item TEST1 awal 100)
+const zIdx = so.buildStockIndexFromCompact([['TEST1', 'MODA1', 100, 'Item test', 'PCS'], ['TEST2', 'TATYA1', 50, 'Item test 2', 'PCS']]);
+check('ledger awal 100', so.zoneRemaining(zIdx, [], 'TEST1'), 100);
+check('ledger item tidak ada', so.zoneRemaining(zIdx, [], 'TIDAKADA'), null);
+check('ledger zone belum dimuat', so.zoneRemaining(null, [], 'TEST1'), undefined);
+check('ledger terpakai per item', so.zoneUsedByItem([{ item: 'TEST1', qty: 63 }, { item: 'TEST2', qty: 10 }, { item: 'TEST1', qty: 20 }], 'TEST1'), 83);
+check('ledger sisa setelah +63 lalu +20', so.zoneRemaining(zIdx, [{ item: 'TEST1', qty: 63 }, { item: 'TEST1', qty: 20 }], 'TEST1'), 17);
+check('ledger sisa dijepit di 0 bila terpakai melebihi stock', so.zoneRemaining(zIdx, [{ item: 'TEST1', qty: 150 }], 'TEST1'), 0);
+check('ledger export GAGAL tercatat tidak mengurangi (alokasi kosong)', so.zoneRemaining(zIdx, [], 'TEST1'), 100);
+
+// 10d. Alokasi yang dihasilkan satu export (target vs yang sudah dialokasikan
+// per bin, dijepit pada sisa stock zone item itu)
+const zSessA = { id: 'zs-A', fileName: 'PI20261211001.csv', soDate: '2026-12-11', uploadedAt: '2026-12-11T10:00:00.000Z' };
+const zSessB = { id: 'zs-B', fileName: 'PI20261211002.csv', soDate: '2026-12-11', uploadedAt: '2026-12-11T14:00:00.000Z' };
+const zSessById = { 'zs-A': zSessA, 'zs-B': zSessB };
+const zZoneIdx = so.buildStockIndexFromCompact([
+  ['200457120', 'MODA1', 100, 'Item', 'PCS'],
+  ['400028909', 'MODA1', 50, 'Item', 'PCS'],
+  ['530812', 'MODA1', 100, 'Item', 'PCS'],
+  ['CLAMP1', 'MODA1', 8, 'Item', 'PCS'],
+  ['SHARE1', 'MODA1', 10, 'Item', 'PCS'],
+]);
+function zRow(sessionId, item, location, status, selisih, batchId) {
+  return { sessionId, file: 'x.csv', item, location, status, selisih, exportBatchId: batchId || null, exportedAt: batchId ? '2026-12-11T10:30:00.000Z' : null };
+}
+function zAllocs(rows, allocs, zoneIdx) {
+  return so.zoneAllocationsForExport(rows, zSessById, zoneIdx === undefined ? zZoneIdx : zoneIdx, allocs || [], 'MODA/TATYA');
+}
+check('alokasi BELUM LEBIH = selisih', zAllocs([zRow('zs-A', '200457120', 'LT2H', 'LEBIH', 63, null)]), [{ item: '200457120', location: 'LT2H', zone: 'MODA/TATYA', qty: 63 }]);
+check('alokasi BERUBAH LEBIH = koreksi (20-63=-43)', zAllocs([zRow('zs-B', '200457120', 'LT2H', 'LEBIH', 20, null)], [{ item: '200457120', location: 'LT2H', qty: 63 }]), [{ item: '200457120', location: 'LT2H', zone: 'MODA/TATYA', qty: -43 }]);
+check('alokasi SUDAH di-export ulang = 0 (tidak dobel)', zAllocs([zRow('zs-A', '200457120', 'LT2H', 'LEBIH', 63, 'EXP-20261211-001')], [{ item: '200457120', location: 'LT2H', qty: 63 }]), []);
+check('alokasi LEBIH -> COCOK = stock kembali (-10)', zAllocs([zRow('zs-B', '200457120', 'LT2H', 'COCOK', 0, null)], [{ item: '200457120', location: 'LT2H', qty: 10 }]), [{ item: '200457120', location: 'LT2H', zone: 'MODA/TATYA', qty: -10 }]);
+check('alokasi KURANG BELUM = tidak ada', zAllocs([zRow('zs-A', '400028909', 'LT2F', 'KURANG', -5, null)]), []);
+check('alokasi 2 baris sama dalam 1 export = hanya terbaru (+9)', zAllocs([zRow('zs-A', '530812', 'LT2H', 'LEBIH', 5, null), zRow('zs-B', '530812', 'LT2H', 'LEBIH', 9, null)]), [{ item: '530812', location: 'LT2H', zone: 'MODA/TATYA', qty: 9 }]);
+// Penjepit (aturan 18:38 WIB): yang terpakai maksimal stock zone yang tersedia.
+check('alokasi DIJEPIT: zone 8, selisih +63 -> terpakai 8', zAllocs([zRow('zs-A', 'CLAMP1', 'LT2H', 'LEBIH', 63, null)]), [{ item: 'CLAMP1', location: 'LT2H', zone: 'MODA/TATYA', qty: 8 }]);
+check('alokasi DIJEPIT lalu recount naik: sudah terpakai 8, sisa 0 -> tambah 0', zAllocs([zRow('zs-B', 'CLAMP1', 'LT2H', 'LEBIH', 20, null)], [{ item: 'CLAMP1', location: 'LT2H', qty: 8 }]), []);
+check('alokasi DIJEPIT lalu recount turun: kebutuhan 0 -> kembali 8', zAllocs([zRow('zs-B', 'CLAMP1', 'LT2H', 'COCOK', 0, null)], [{ item: 'CLAMP1', location: 'LT2H', qty: 8 }]), [{ item: 'CLAMP1', location: 'LT2H', zone: 'MODA/TATYA', qty: -8 }]);
+check('alokasi tanpa data zone = tidak ada (tidak ambil dari ketiadaan)', zAllocs([zRow('zs-A', '200457120', 'LT2H', 'LEBIH', 63, null)], [], null), []);
+check('alokasi item tidak ada di zone = tidak ada', zAllocs([zRow('zs-A', 'TIDAKADA', 'LT2H', 'LEBIH', 5, null)]), []);
+check('alokasi 2 bin 1 item berbagi sisa stock (8 + 2 dari 10)', zAllocs([zRow('zs-A', 'SHARE1', 'LT2A', 'LEBIH', 8, null), zRow('zs-A', 'SHARE1', 'LT2B', 'LEBIH', 8, null)]), [{ item: 'SHARE1', location: 'LT2A', zone: 'MODA/TATYA', qty: 8 }, { item: 'SHARE1', location: 'LT2B', zone: 'MODA/TATYA', qty: 2 }]);
+check('alokasi per bin: LT2A=8, LT2B=7', so.zoneAllocatedForBin([{ item: 'X', location: 'LT2A', qty: 5 }, { item: 'X', location: 'LT2B', qty: 7 }, { item: 'X', location: 'LT2A', qty: 3 }], 'X', 'LT2A'), 8);
+
+// 10e. CSV: kolom Keterangan tepat setelah Status, isinya sama seperti tabel
+const csvKet = so.buildExportCSV(allResults, sessById, 'EXP-20261211-003', (r) => ({ exportStatus: 'BELUM', lastExportedSelisih: null, koreksi: null }), csvPtOf, (r) => so.keteranganForRow(r, zoneAvail));
+const csvKetLines = csvKet.replace(/^\uFEFF/, '').split('\r\n');
+const ketHead = csvKetLines[0].split(',');
+check('CSV header Keterangan setelah Status', ketHead.indexOf('Keterangan'), ketHead.indexOf('Status') + 1);
+const lineKurang = csvKetLines.find((l) => l.indexOf('400028909') === 0);
+check('CSV baris KURANG keterangannya Diproses di ERP', lineKurang.indexOf('Diproses di ERP') !== -1, true);
+const lineLebih = csvKetLines.find((l) => l.indexOf('200457120') === 0);
+check('CSV baris LEBIH keterangannya ZONE MODA/TATYA: 8', lineLebih.indexOf('ZONE MODA/TATYA: 8') !== -1, true);
+const csvKetNoZone = so.buildExportCSV(allResults, sessById, 'EXP-20261211-003', (r) => ({ exportStatus: 'BELUM', lastExportedSelisih: null, koreksi: null }), csvPtOf);
+const lineLebihNoZone = csvKetNoZone.replace(/^\uFEFF/, '').split('\r\n').find((l) => l.indexOf('200457120') === 0);
+check('CSV tanpa data zone: LEBIH = file zone belum dimuat', lineLebihNoZone.indexOf('file zone belum dimuat') !== -1, true);
 
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
