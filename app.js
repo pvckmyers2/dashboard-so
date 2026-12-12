@@ -16,6 +16,10 @@
   // Kunci bin: huruf besar tanpa spasi — lokasi SO "lt 3B" harus ketemu bin
   // stock "LT3B". Bin di file stock tidak pernah memakai spasi, jadi aman.
   function normKey(v) { return normStr(v).toUpperCase().replace(/\s+/g, ''); }
+  // Kode lokasi/bin tidak memakai spasi: "lt 3B" -> "LT3B". Dipakai saat file
+  // SO dibaca dan saat data lama dimuat, supaya tampilan, filter, ringkasan
+  // per lokasi, dan stempel export semuanya memakai kode yang sama.
+  function normalizeLocation(v) { return normKey(v); }
 
   // Menu login awal: username admin. Password TIDAK disimpan polos di kode —
   // yang disimpan hanya hash SHA-256-nya. Sesi login bertahan selama tab dibuka.
@@ -72,7 +76,7 @@
         barcode: iBarcode >= 0 ? normStr(cells[iBarcode]) : '',
         productName: normStr(cells[iProd]),
         inspector: iInsp >= 0 ? normStr(cells[iInsp]) : '',
-        location: normStr(cells[iLoc]),
+        location: normalizeLocation(cells[iLoc]),
         quantity: parseQty(cells[iQty]),
         uom: iUom >= 0 ? normStr(cells[iUom]) : ''
       });
@@ -283,7 +287,7 @@
     var uploadedAt = uploadedAtISO || new Date().toISOString();
     var soDate = parseSoDate(fileName, uploadedAt.slice(0, 10));
     var inspector = '', location = '';
-    soRows.forEach(function (r) { if (!inspector && r.inspector) inspector = r.inspector; if (!location && r.location) location = r.location; });
+    soRows.forEach(function (r) { if (!inspector && r.inspector) inspector = r.inspector; if (!location && r.location) location = normalizeLocation(r.location); });
     var results = soRows.map(function (so) {
       var item = normalizeItemNo(so.productName);
       var bin = normKey(so.location);
@@ -298,7 +302,7 @@
         item: item, description: inStock ? (stock.byItem[item].description || '') : '',
         uomSistem: inStock ? (stock.byItem[item].uom || '') : '',
         barcode: so.barcode, productNameAsli: so.productName, inspector: so.inspector,
-        location: normStr(so.location), file: fileName, qtySO: so.quantity, uomSO: so.uom,
+        location: normalizeLocation(so.location), file: fileName, qtySO: so.quantity, uomSO: so.uom,
         qtySistemBin: sysBin === undefined ? null : sysBin, qtySistemTotal: sysTotal,
         selisih: diff, status: status
       };
@@ -759,7 +763,7 @@
     todayLocal: todayLocal, buildStockIndex: buildStockIndex, buildStockIndexFromCompact: buildStockIndexFromCompact,
     mergeStockIndexes: mergeStockIndexes, formatPTBreakdown: formatPTBreakdown, formatQtyPT: formatQtyPT,
     stockPTsForRow: stockPTsForRow, recomputeResultRow: recomputeResultRow,
-    editResultItemCode: editResultItemCode, normKey: normKey,
+    editResultItemCode: editResultItemCode, normKey: normKey, normalizeLocation: normalizeLocation,
     recomputeSessionSummaries: recomputeSessionSummaries, recomputeAllResults: recomputeAllResults,
     PT_LYRA: PT_LYRA, PT_MNH: PT_MNH, PT_ORDER: PT_ORDER,
     keteranganForRow: keteranganForRow, zoneUsedByItem: zoneUsedByItem,
@@ -826,7 +830,7 @@
     sb.from('so_zone_allocations').select('batch_id,item_no,location,zone,qty,allocated_at').order('allocated_at', { ascending: true }).then(function (res) {
       if (!res.error && res.data) {
         zoneAllocations = res.data.map(function (r) {
-          return { batchId: r.batch_id, item: r.item_no, location: r.location || '', zone: r.zone, qty: +r.qty || 0, allocatedAt: r.allocated_at };
+          return { batchId: r.batch_id, item: r.item_no, location: normalizeLocation(r.location), zone: r.zone, qty: +r.qty || 0, allocatedAt: r.allocated_at };
         });
       }
     }).catch(function () { /* migrasi belum diterapkan — abaikan */ });
@@ -940,7 +944,7 @@
       if (res.error || !res.data || !res.data.length) { resultsLoaded = true; afterDataLoaded(); return; }
       sessions = res.data.map(function (r) {
         return { id: r.id, fileName: r.file_name, soDate: r.so_date, uploadedAt: r.uploaded_at,
-          inspector: r.inspector, location: r.location, rowCount: r.row_count, cocok: r.cocok, lebih: r.lebih,
+          inspector: r.inspector, location: normalizeLocation(r.location), rowCount: r.row_count, cocok: r.cocok, lebih: r.lebih,
           kurang: r.kurang, tidakAdaDiBin: r.tidak_ada_di_bin, itemTidakAda: r.item_tidak_ada,
           totalQtySO: r.total_qty_so, totalQtySistemBin: r.total_qty_sistem, saved: true };
       });
@@ -949,7 +953,7 @@
         if (!rr.error && rr.data) {
           allResults = rr.data.map(function (r) {
             return { dbId: r.id, sessionId: r.session_id, item: r.item_no, description: r.description || '', uomSistem: r.uom_sistem || '',
-              barcode: r.barcode || '', productNameAsli: r.item_no, inspector: r.inspector || '', location: r.location,
+              barcode: r.barcode || '', productNameAsli: r.item_no, inspector: r.inspector || '', location: normalizeLocation(r.location),
               file: r.file_name, qtySO: r.qty_so, uomSO: '', qtySistemBin: r.qty_sistem_bin, qtySistemTotal: r.qty_sistem_total,
               selisih: r.selisih, status: r.status,
               exportBatchId: r.export_batch_id || null, exportedAt: r.exported_at || null };
@@ -1566,8 +1570,11 @@
       var chain = Promise.resolve();
       rows.forEach(function (r) {
         chain = chain.then(function () {
-          return sb.from('so_results').update({ export_batch_id: batchId, exported_at: exportedAt })
-            .eq('session_id', r.sessionId).eq('item_no', r.item).eq('location', r.location);
+          var q = sb.from('so_results').update({ export_batch_id: batchId, exported_at: exportedAt });
+          // Utamakan id baris: lokasi lama di database bisa masih berformat
+          // lama (mis. "lt 3B") sedangkan di halaman sudah ternormalisasi.
+          return r.dbId != null ? q.eq('id', r.dbId)
+            : q.eq('session_id', r.sessionId).eq('item_no', r.item).eq('location', r.location);
         }).then(function (rr) { if (rr.error) throw new Error(rr.error.message); });
       });
       return chain;

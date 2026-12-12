@@ -81,7 +81,7 @@ so.groupBy(allResults, (r) => r.location).forEach((g) => { byLoc[g.nama] = g.coc
 check('cocok LT2A', byLoc['LT2A'], 7);
 check('cocok LT2F', byLoc['LT2F'], 5);
 check('cocok LT2H', byLoc['LT2H'], 2);
-check('cocok PL 13', byLoc['PL 13'], 0);
+check('cocok PL13 (lokasi PL 13 ternormalisasi)', byLoc['PL13'], 0);
 
 // kasus khusus
 const pl = allResults.find((r) => r.file === 'PI20260629610-wul-PL.csv');
@@ -351,7 +351,7 @@ const re319 = reRows.find((r) => r.item === '200807319');
 check('hitung ulang 200807319 total 1480 -> 1537', re319.qtySistemTotal, 1537);
 check('hitung ulang 200807319 status tetap KURANG', re319.status, 'KURANG');
 check('hitung ulang 200807319 selisih tetap -332', re319.selisih, -332);
-const rePL = reRows.find((r) => r.item === '400110377' && r.location === 'PL 13');
+const rePL = reRows.find((r) => r.item === '400110377' && r.location === 'PL13');
 check('hitung ulang 400110377/PL 13 tetap TIDAK ADA DI BIN', rePL.status, 'TIDAK ADA DI BIN');
 check('hitung ulang 400110377/PL 13 total tetap 986', rePL.qtySistemTotal, 986);
 const reSum = so.computeSummary(reRows, merged);
@@ -393,7 +393,7 @@ check('CSV header ada Rincian PT Total', csvMergedLines[0].indexOf('Rincian PT T
 check('CSV header 3 kolom terakhir tetap', csvMergedLines[0].split(',').slice(-3), ['Export Batch', 'Selisih Terakhir di-Export', 'Koreksi']);
 const line319 = csvMergedLines.find((l) => l.indexOf('200807319') === 0);
 check('CSV 200807319 rincian total Lyra 1.480 + MNH 57', line319.indexOf('Lyra 1.480 + MNH 57') !== -1, true);
-const linePL = csvMergedLines.find((l) => l.indexOf('400110377') === 0 && l.indexOf('PL 13') !== -1);
+const linePL = csvMergedLines.find((l) => l.indexOf('400110377') === 0 && l.indexOf('PL13') !== -1);
 check('CSV 400110377/PL 13 rincian total Lyra 986', linePL.indexOf('Lyra 986') !== -1, true);
 
 // 10. Keterangan + ledger stock zone MODA/TATYA (2 file zone: Lyra + MNH)
@@ -446,8 +446,8 @@ check('zone 400110377 total', zoneMerged.byItem['400110377'].total, 75);
 check('zone 400110377/M231 = 60', zoneMerged.byBinPT['400110377|M231'], { Lyra: 60 });
 check('zone 400110377/T641 = 0', zoneMerged.byBinPT['400110377|T641'], { MNH: 0 });
 // Bin PL 13 tidak ada di keempat file — baris TIDAK ADA DI BIN tetap begitu.
-check('PL 13 tidak ada di zone', Object.keys(zoneMerged.byBinPT).some((k) => k.endsWith('|PL 13')), false);
-check('PL 13 tidak ada di baseline gabungan', Object.keys(merged.byBinPT).some((k) => k.endsWith('|PL 13')), false);
+check('PL 13 tidak ada di zone', Object.keys(zoneMerged.byBinPT).some((k) => k.endsWith('|PL13')), false);
+check('PL 13 tidak ada di baseline gabungan', Object.keys(merged.byBinPT).some((k) => k.endsWith('|PL13')), false);
 
 // 10a. Pemetaan keterangan per status (fungsi murni, stub zone)
 const ket = so.keteranganForRow;
@@ -616,6 +616,21 @@ const hist16 = [
 check('riwayat urut terbaru di atas', so.sortExportHistory(hist16).map((h) => h.batchId),
   ['EXP-20261212-003', 'EXP-20261212-002', 'EXP-20261212-001']);
 check('riwayat kosong aman', so.sortExportHistory([]), []);
+
+// 17. Kode lokasi tanpa spasi (otomatis ternormalisasi)
+console.log('== 17. Kode lokasi tanpa spasi ==');
+check('normalizeLocation "lt 3B"', so.normalizeLocation('lt 3B'), 'LT3B');
+check('normalizeLocation " LT  3 B "', so.normalizeLocation(' LT  3 B '), 'LT3B');
+check('normalizeLocation kosong', so.normalizeLocation(''), '');
+check('normalizeLocation null', so.normalizeLocation(null), '');
+const soCsvSpasi = 'Barcode,ProductName,Inspector,Location,Quantity,UoM\n' +
+  ',KC30X40A,rangga,lt 3B,5,SET\n';
+const parsedSpasi = so.parseCSV(soCsvSpasi);
+check('parseCSV: lokasi tanpa spasi', parsedSpasi[0].location, 'LT3B');
+const cmpSpasi = so.compareSession(merged, parsedSpasi, 'PI20261212002-ran-lt.csv', '2026-12-12T00:00:00Z');
+check('compareSession: lokasi baris LT3B', cmpSpasi.results[0].location, 'LT3B');
+check('compareSession: lokasi sesi LT3B', cmpSpasi.session.location, 'LT3B');
+check('compareSession: tetap ketemu bin LT3B (COCOK)', cmpSpasi.results[0].status, 'COCOK');
 
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
