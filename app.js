@@ -13,7 +13,9 @@
   'use strict';
 
   function normStr(v) { return String(v == null ? '' : v).trim(); }
-  function normKey(v) { return normStr(v).toUpperCase(); }
+  // Kunci bin: huruf besar tanpa spasi — lokasi SO "lt 3B" harus ketemu bin
+  // stock "LT3B". Bin di file stock tidak pernah memakai spasi, jadi aman.
+  function normKey(v) { return normStr(v).toUpperCase().replace(/\s+/g, ''); }
 
   // Menu login awal: username admin. Password TIDAK disimpan polos di kode —
   // yang disimpan hanya hash SHA-256-nya. Sesi login bertahan selama tab dibuka.
@@ -233,8 +235,26 @@
     if (inStock) {
       r.description = stock.byItem[item].description || '';
       r.uomSistem = stock.byItem[item].uom || '';
+    } else {
+      r.description = '';
+      r.uomSistem = '';
     }
     return r;
+  }
+
+  // Ganti kode item satu baris hasil SO (koreksi salah ketik saat SO, misal
+  // KC30X40 seharusnya KC30X40A), lalu hitung ulang baris itu terhadap
+  // baseline supaya status/selisih langsung benar. Mengembalikan kode LAMA
+  // (untuk update baris yang sama di Supabase), atau null bila kode baru
+  // kosong / sama dengan kode sekarang (tidak ada perubahan).
+  function editResultItemCode(r, newCode, stock) {
+    if (!r) return null;
+    var code = normalizeItemNo(newCode);
+    if (!code || code === r.item) return null;
+    var old = r.item;
+    r.item = code;
+    if (stock) recomputeResultRow(r, stock);
+    return old;
   }
 
   // Hitung ulang ringkasan tiap sesi dari baris-barisnya (yang sudah dihitung ulang).
@@ -724,6 +744,7 @@
     todayLocal: todayLocal, buildStockIndex: buildStockIndex, buildStockIndexFromCompact: buildStockIndexFromCompact,
     mergeStockIndexes: mergeStockIndexes, formatPTBreakdown: formatPTBreakdown, formatQtyPT: formatQtyPT,
     stockPTsForRow: stockPTsForRow, recomputeResultRow: recomputeResultRow,
+    editResultItemCode: editResultItemCode, normKey: normKey,
     recomputeSessionSummaries: recomputeSessionSummaries, recomputeAllResults: recomputeAllResults,
     PT_LYRA: PT_LYRA, PT_MNH: PT_MNH, PT_ORDER: PT_ORDER,
     keteranganForRow: keteranganForRow, zoneUsedByItem: zoneUsedByItem,
@@ -903,7 +924,7 @@
       sb.from('so_results').select('*').in('session_id', ids).limit(10000).then(function (rr) {
         if (!rr.error && rr.data) {
           allResults = rr.data.map(function (r) {
-            return { sessionId: r.session_id, item: r.item_no, description: r.description || '', uomSistem: r.uom_sistem || '',
+            return { dbId: r.id, sessionId: r.session_id, item: r.item_no, description: r.description || '', uomSistem: r.uom_sistem || '',
               barcode: r.barcode || '', productNameAsli: r.item_no, inspector: r.inspector || '', location: r.location,
               file: r.file_name, qtySO: r.qty_so, uomSO: '', qtySistemBin: r.qty_sistem_bin, qtySistemTotal: r.qty_sistem_total,
               selisih: r.selisih, status: r.status,
@@ -987,15 +1008,59 @@
           qty_sistem_total: r.qtySistemTotal, uom_sistem: r.uomSistem };
       });
       var chunks = [];
-      for (var i = 0; i < rows.length; i += 200) chunks.push(rows.slice(i, i + 200));
+      for (var i = 0; i < rows.length; i += 200) chunks.push({ rows: rows.slice(i, i + 200), offset: i });
       var chain = Promise.resolve();
       chunks.forEach(function (c) {
-        chain = chain.then(function () { return sb.from('so_results').insert(c); }).then(function (r) {
+        chain = chain.then(function () { return sb.from('so_results').insert(c.rows).select('id'); }).then(function (r) {
           if (r.error) throw new Error(r.error.message);
+          // Simpan id baris dari Supabase supaya edit kode item mengupdate
+          // baris yang tepat. Bila id tidak kembali, edit memakai kunci
+          // sesi + kode lama + lokasi.
+          if (r.data) r.data.forEach(function (row, j) { if (results[c.offset + j]) results[c.offset + j].dbId = row.id; });
         });
       });
       return chain;
     }).then(function () { return true; }).catch(function (err) { session.saveError = err.message; return false; });
+  }
+
+  // Simpan hasil edit kode item ke Supabase: baris hasil yang sama (id bila
+  // ada, kalau tidak sesi + kode lama + lokasi) + ringkasan sesinya.
+  function saveItemCodeEdit(r, oldCode) {
+    if (!sbReady) return Promise.resolve(false);
+    var payload = { item_no: r.item, description: r.description, qty_sistem_bin: r.qtySistemBin,
+      selisih: r.selisih, status: r.status, qty_sistem_total: r.qtySistemTotal, uom_sistem: r.uomSistem };
+    var q = sb.from('so_results').update(payload);
+    q = r.dbId ? q.eq('id', r.dbId)
+               : q.eq('session_id', r.sessionId).eq('item_no', oldCode).eq('location', r.location);
+    return q.then(function (res) {
+      if (res.error) return false;
+      var s = sessions.filter(function (x) { return x.id === r.sessionId; })[0];
+      if (!s) return true;
+      return sb.from('so_sessions').update({ cocok: s.cocok, lebih: s.lebih, kurang: s.kurang,
+        tidak_ada_di_bin: s.tidakAdaDiBin, item_tidak_ada: s.itemTidakAda,
+        total_qty_so: s.totalQtySO, total_qty_sistem: s.totalQtySistemBin }).eq('id', s.id)
+        .then(function (rr) { return !rr.error; });
+    }).catch(function () { return false; });
+  }
+
+  // Edit kode item dari Tabel Detail (koreksi salah ketik saat SO).
+  function onEditItemCode(r) {
+    var ann = annOf(r);
+    if (ann.exportStatus === 'SUDAH' || ann.exportStatus === 'BERUBAH') {
+      if (!window.confirm('Baris ini sudah pernah di-export dengan kode ' + r.item + '. Mengganti kodenya membuat riwayat export lama tidak lagi menempel di baris ini. Lanjut edit?')) return;
+    }
+    var input = window.prompt('Kode item yang benar untuk baris ini (sekarang: ' + r.item + '):', r.item);
+    if (input == null) return;
+    var old = editResultItemCode(r, input, stockIndex);
+    if (!old) { showStatus('Kode item tidak berubah.', false); return; }
+    recomputeSessionSummaries(sessions, allResults, stockIndex);
+    refresh();
+    var msg = 'Kode item diubah ' + old + ' → ' + r.item + ', status sekarang ' + r.status +
+      (r.selisih == null ? '' : ' (selisih ' + fmtDiff(r.selisih) + ')') + '.';
+    saveItemCodeEdit(r, old).then(function (ok) {
+      showStatus(ok ? msg + ' Tersimpan di Supabase.'
+                    : msg + ' Tampil di halaman ini tetapi GAGAL tersimpan ke Supabase — muat ulang halaman akan mengembalikannya.', !ok);
+    });
   }
 
   // ---------- Render ----------
@@ -1234,7 +1299,15 @@
     list.forEach(function (r) {
       var tr = document.createElement('tr');
       function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
-      td(r.item); td(r.description || '-'); td(r.barcode || '-'); td(r.location); td(r.inspector || '-'); td(r.file || '-');
+      var tdItem = document.createElement('td');
+      tdItem.appendChild(document.createTextNode(r.item + ' '));
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button'; editBtn.className = 'edit-btn'; editBtn.textContent = '✎';
+      editBtn.title = 'Edit kode item (koreksi salah ketik)';
+      (function (row) { editBtn.addEventListener('click', function () { onEditItemCode(row); }); })(r);
+      tdItem.appendChild(editBtn);
+      tr.appendChild(tdItem);
+      td(r.description || '-'); td(r.barcode || '-'); td(r.location); td(r.inspector || '-'); td(r.file || '-');
       td(fmt(r.qtySO), 'num');
       var binPT = stockIndex && stockIndex.byBinPT ? stockIndex.byBinPT[r.item + '|' + normKey(r.location)] : null;
       td(r.qtySistemBin == null ? '-' : formatQtyPT(r.qtySistemBin, binPT), 'num');

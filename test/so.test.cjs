@@ -573,5 +573,30 @@ check('login salah: user lain', so.checkLogin('user', so.LOGIN_PASS_HASH), false
 check('login salah: hash lain', so.checkLogin('admin', '00'.repeat(32)), false);
 check('login salah: user kosong', so.checkLogin('', so.LOGIN_PASS_HASH), false);
 
+// 15. Edit kode item (koreksi salah ketik) + kunci bin tanpa spasi
+console.log('== 15. Edit kode item ==');
+check('normKey lt 3B = LT3B', so.normKey('lt 3B'), 'LT3B');
+check('normKey PL 13 = PL13', so.normKey('PL 13'), 'PL13');
+const rowKC = { item: 'KC30X40', location: 'lt 3B', qtySO: 123, status: 'ITEM TIDAK ADA', description: '', uomSistem: '' };
+check('edit KC30X40 -> KC30X40A mengembalikan kode lama', so.editResultItemCode(rowKC, 'KC30X40A', merged), 'KC30X40');
+check('edit KC: status LEBIH', rowKC.status, 'LEBIH');
+check('edit KC: qty sistem di bin LT3B = 5 (MNH)', rowKC.qtySistemBin, 5);
+check('edit KC: selisih +118', rowKC.selisih, 118);
+check('edit KC: deskripsi dari baseline', rowKC.description, 'KANVAS CETAK UK.30x40 SET 9 WARNA');
+check('edit KC: uom SET', rowKC.uomSistem, 'SET');
+const rowKV = { item: 'KV20X20', location: 'lt 3B', qtySO: 238, status: 'ITEM TIDAK ADA', description: '', uomSistem: '' };
+check('edit KV20X20 -> kv020x020 (huruf kecil dinormalkan)', so.editResultItemCode(rowKV, 'kv020x020', merged), 'KV20X20');
+check('edit KV: kode jadi KV020X020', rowKV.item, 'KV020X020');
+check('edit KV: status KURANG', rowKV.status, 'KURANG');
+check('edit KV: qty sistem di bin LT3B = 308 (MNH)', rowKV.qtySistemBin, 308);
+check('edit KV: selisih -70', rowKV.selisih, -70);
+check('edit kode sama = tidak berubah', so.editResultItemCode(rowKV, 'KV020X020', merged), null);
+check('edit kode kosong = tidak berubah', so.editResultItemCode(rowKV, '   ', merged), null);
+check('edit kode tetap KV020X020 setelah edit gagal', rowKV.item, 'KV020X020');
+const rowHilang = { item: '413601', location: 'RDA12', qtySO: 14, status: 'KURANG', description: 'GIOTTO', uomSistem: 'PAK' };
+so.editResultItemCode(rowHilang, 'TIDAKADA123', merged);
+check('edit ke kode tidak ada: ITEM TIDAK ADA', rowHilang.status, 'ITEM TIDAK ADA');
+check('edit ke kode tidak ada: deskripsi dibersihkan', rowHilang.description, '');
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
