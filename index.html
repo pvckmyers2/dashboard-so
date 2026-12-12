@@ -73,6 +73,7 @@
   .multi-panel label input { margin-right: 6px; }
   .edit-btn { background: transparent; border: none; color: #1565c0; padding: 0 2px; font-size: 13px; cursor: pointer; }
   .edit-btn:hover { color: #0d47a1; }
+  .card h3 { margin: 16px 0 4px; font-size: 15px; color: #0d47a1; }
   .reset-zone { margin-top: 16px; padding-top: 14px; border-top: 1px solid #fecaca; }
   .status { display: none; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }
   .status.ok { display: block; background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; }
@@ -260,6 +261,32 @@
       </div>
     </div>
 
+    <div class="card">
+      <h2>Riwayat Export</h2>
+      <div class="filters">
+        <input type="search" id="expSearch" placeholder="Cari kode export atau file SO...">
+        <button id="expPrevBtn" type="button">‹ Sebelumnya</button>
+        <button id="expNextBtn" type="button">Berikutnya ›</button>
+      </div>
+      <p class="info-line" id="expRowCount"></p>
+      <div class="table-wrap" style="max-height:400px">
+        <table>
+          <thead><tr><th>Kode Export</th><th>Waktu Export</th><th class="num">Jumlah Baris</th><th>File SO</th><th></th></tr></thead>
+          <tbody id="exportBody"></tbody>
+        </table>
+      </div>
+      <div id="exportDetail" style="display:none">
+        <h3 id="exportDetailTitle"></h3>
+        <p class="info-line" id="exportDetailInfo"></p>
+        <div class="table-wrap" style="max-height:400px">
+          <table>
+            <thead><tr><th>Item No.</th><th>Deskripsi</th><th>Lokasi</th><th>Inspector</th><th>File SO</th><th class="num">Qty SO</th><th class="num">Qty Sistem di Bin</th><th class="num">Selisih</th><th>Status</th><th>Keterangan</th></tr></thead>
+            <tbody id="exportDetailBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
     <div class="card" id="stockListCard" style="display:none">
       <h2>Semua Item Stock</h2>
       <p class="info-line">Total item: <b id="stockCountTotal">-</b> &nbsp;|&nbsp; Sudah di-SO: <b id="stockCountSudah">-</b> &nbsp;|&nbsp; Belum di-SO: <b id="stockCountBelum">-</b></p>
@@ -304,6 +331,7 @@
       <li><b>Semua Item Stock</b> menampilkan seluruh item baseline gabungan (Lyra + MNH), satu baris per Item No., dengan tanda <b>Sudah di-SO</b> atau <b>Belum di-SO</b>. Status Sudah/Belum mengikuti filter tanggal/sesi di atas — bila filter dipersempit ke satu tanggal/sesi, hanya SO pada lingkup itu yang dihitung.</li>
       <li><b>Keterangan</b> (di samping Status, di tabel dan di CSV): <b>KURANG</b> → "Diproses di ERP"; <b>LEBIH</b> → "Ambil stock dari ZONE MODA/TATYA: X" dengan X = sisa stock zone item itu apa adanya (misal 8; bila 0, tulis 0). Pembaca membandingkan angka itu dengan kolom Selisih — bila angka zone lebih kecil dari selisih, itu artinya memang barangnya selisih; <b>ITEM TIDAK ADA</b> → "Ada di ZONE MODA/TATYA: X" bila itemnya tercatat di zone (X = sisa stock zone-nya), bila tidak ada di zone → "—"; <b>COCOK</b> / <b>TIDAK ADA DI BIN</b> → "—" (tidak ada tindakan).</li>
       <li><b>ITEM TIDAK ADA</b> bisa berarti dua hal: itemnya memang tidak ada catatan stock-nya di baseline, atau kode itemnya salah ketik saat SO. Bila salah ketik, klik tombol <b>✎</b> di samping kode item pada Tabel Detail, isi kode yang benar — baris itu langsung dihitung ulang (status, selisih, keterangan) dan tersimpan.</li>
+      <li><b>Riwayat Export</b> menampilkan semua batch export (kode EXP-YYYYMMDD-NNN, waktu, jumlah baris, file SO). Klik <b>Lihat isi</b> untuk melihat baris-baris yang ikut di batch itu. Kode batch juga tampil di kolom Status Export pada Tabel Detail. Baris yang sesudahnya ter-export ulang di batch lain stempelnya berpindah, jadi isi batch lama bisa tampil lebih sedikit dari jumlah awalnya.</li>
       <li><b>Stock zone berkurang setiap export:</b> tiap export baris LEBIH mengurangi stock zone item itu sebesar selisihnya (koreksi bila ada perubahan; bila kebutuhan berkurang, stock kembali ke zone). Yang bisa diambil dijepit pada stock zone yang tersedia: bila zone 8 dan selisih +63, yang terpakai 8, dan 55 sisanya tetap selisih — bukan diambil dari ketiadaan. Stock awal zone = gabungan file zone Lyra + MNH MODA/TATYA. Pemakaian tercatat di tabel <b>so_zone_allocations</b> (lihat supabase/migration-zone-allocations.sql) supaya bertahan besok. Ketersediaan yang tampil = stock awal zone − pemakaian export sebelumnya. Bila file zone belum dimuat, keterangan LEBIH berbunyi "file zone belum dimuat" — tidak ada angka yang dikarang.</li>
       <li><b>Export CSV</b> mengeluarkan persis baris yang sedang tampil di Tabel Detail Perbandingan — mengikuti filter tanggal/sesi, status, lokasi, pencarian, status export, PT, dan inspector.</li>
       <li><b>Status Export</b> menempel di tiap baris: <b>Belum di-export</b> (belum pernah keluar), <b>Sudah di-export</b> (pernah ikut ter-export, lengkap dengan jamnya), <b>Ada perubahan</b> (hasil SO terbaru untuk item+bin yang sama selisihnya berbeda dari yang terakhir di-export — ditampilkan "dulu −3 → kini 0"). Bila hasil baru selisihnya sama dengan yang terakhir di-export, status tetap "Sudah di-export". Baris yang sudah di-export dan ikut ter-export ulang tanpa perubahan akan diminta konfirmasi dulu.</li>

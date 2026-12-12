@@ -397,6 +397,21 @@
     return 'EXP-' + d + '-' + n;
   }
 
+  // Baris hasil SO yang stempel export terakhirnya adalah batch ini
+  // (untuk menu Riwayat Export -> Lihat isi batch). Baris yang sesudahnya
+  // ter-export ulang di batch lain tidak lagi muncul di batch lama.
+  function exportBatchRows(results, batchId) {
+    return (results || []).filter(function (r) { return r.exportBatchId === batchId; });
+  }
+
+  // Urutkan riwayat export: terbaru di atas (waktu export, lalu kode batch).
+  function sortExportHistory(list) {
+    return (list || []).slice().sort(function (a, b) {
+      var t = String(b.exportedAt || '').localeCompare(String(a.exportedAt || ''));
+      return t !== 0 ? t : String(b.batchId || '').localeCompare(String(a.batchId || ''));
+    });
+  }
+
   // Status export per baris. Dihitung dari SELURUH hasil (bukan hanya yang
   // terfilter tanggal/sesi), karena baris terbaru untuk satu item+bin bisa
   // berada di luar filter yang sedang tampil.
@@ -758,6 +773,7 @@
     inspectorFilterLabel: inspectorFilterLabel,
     LOGIN_USER: LOGIN_USER, LOGIN_PASS_HASH: LOGIN_PASS_HASH, checkLogin: checkLogin,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
+    exportBatchRows: exportBatchRows, sortExportHistory: sortExportHistory,
     buildExportCSV: buildExportCSV,
     resetTableTargets: resetTableTargets, buildResetSummary: buildResetSummary,
     resetConfirmText: resetConfirmText, isMissingTableError: isMissingTableError,
@@ -778,6 +794,7 @@
   var sb = null, sbReady = false, sbError = '';
   // Status export: nomor batch yang sudah pernah dipakai + anotasi per baris.
   var exportBatches = []; // [batch_id] dari tabel so_exports (kosong bila migrasi belum diterapkan)
+  var exportHistory = []; // [{batchId, exportedAt, rowCount, fileNames}] untuk menu Riwayat Export
   var exportAnn = {};     // peta exportRowKey -> anotasi computeExportStatus (dihitung dari SELURUH hasil)
   // Stock zone MODA/TATYA: index per PT (dari file zone Lyra + MNH) + index
   // gabungan (dipakai keterangan LEBIH) + ledger pemakaian yang sudah tercatat
@@ -843,13 +860,20 @@
     } catch (err) { sbError = err.message; showSbStatus(); }
   }
 
-  // Muat daftar batch export yang sudah pernah dipakai (untuk penomoran berurutan).
-  // Bila tabel so_exports belum ada (migrasi belum diterapkan), query gagal dan
-  // daftar tetap kosong — export tetap jalan, penomoran mulai dari 001 hari itu.
+  // Muat riwayat batch export yang sudah pernah dipakai (penomoran berurutan
+  // + menu Riwayat Export). Bila tabel so_exports belum ada (migrasi belum
+  // diterapkan), query gagal dan daftar tetap kosong — export tetap jalan,
+  // penomoran mulai dari 001 hari itu.
   function loadExportBatches() {
     if (!sbReady) return;
-    sb.from('so_exports').select('batch_id').then(function (res) {
-      if (!res.error && res.data) exportBatches = res.data.map(function (r) { return r.batch_id; });
+    sb.from('so_exports').select('*').then(function (res) {
+      if (!res.error && res.data) {
+        exportBatches = res.data.map(function (r) { return r.batch_id; });
+        exportHistory = res.data.map(function (r) {
+          return { batchId: r.batch_id, exportedAt: r.exported_at, rowCount: r.row_count, fileNames: r.file_names || '' };
+        });
+        refresh();
+      }
     }).catch(function () { /* migrasi belum diterapkan — abaikan */ });
   }
 
@@ -1140,14 +1164,16 @@
     renderGroupTable($('byLocation'), groupBy(res, function (r) { return r.location; }), 'Lokasi / Bin');
     renderSessionTable();
     renderTable(res);
+    renderExportHistory();
     renderStockList();
     $('results').style.display = (stockIndex || sessions.length) ? 'block' : 'none';
   }
 
   // Halaman per 10 baris untuk Ringkasan per Lokasi dan Daftar Sesi SO
   // (pola yang sama dengan daftar Semua Item Stock).
-  var LOC_PAGE_SIZE = 10, SESS_PAGE_SIZE = 10;
+  var LOC_PAGE_SIZE = 10, SESS_PAGE_SIZE = 10, EXP_PAGE_SIZE = 10;
   var locPage = 0, locSearch = '', sessPage = 0, sessSearch = '';
+  var expPage = 0, expSearch = '', selectedExportBatch = null;
 
   // Potong daftar jadi satu halaman (10 baris), halaman dijepit ke rentang valid.
   function paginateList(list, page, size) {
@@ -1279,6 +1305,72 @@
     updateInspectorBtn();
   }
 
+  // Menu Riwayat Export: daftar batch (kode export) + lihat isi batch.
+  function renderExportHistory() {
+    var tbody = $('exportBody');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    var list = sortExportHistory(exportHistory).filter(function (h) {
+      return textMatches(h.batchId + ' ' + (h.fileNames || ''), expSearch);
+    });
+    var pg = paginateList(list, expPage, EXP_PAGE_SIZE);
+    expPage = pg.page;
+    $('expRowCount').textContent = exportHistory.length
+      ? 'Menampilkan ' + fmt(pg.rows.length) + ' dari ' + fmt(list.length) + ' batch export. Halaman ' + (pg.page + 1) + ' dari ' + pg.pages + '.'
+      : 'Belum ada export tercatat.';
+    $('expPrevBtn').disabled = pg.page === 0;
+    $('expNextBtn').disabled = pg.page >= pg.pages - 1;
+    pg.rows.forEach(function (h) {
+      var tr = document.createElement('tr');
+      function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
+      td(h.batchId);
+      td(h.exportedAt ? fmtDateTime(h.exportedAt) : '-');
+      td(fmt(h.rowCount), 'num');
+      td(h.fileNames || '-');
+      var tdB = document.createElement('td');
+      var b = el('button', 'mini', selectedExportBatch === h.batchId ? 'Tutup' : 'Lihat isi');
+      (function (batchId) {
+        b.addEventListener('click', function () {
+          selectedExportBatch = selectedExportBatch === batchId ? null : batchId;
+          refresh();
+        });
+      })(h.batchId);
+      tdB.appendChild(b);
+      tr.appendChild(tdB);
+      tbody.appendChild(tr);
+    });
+    renderExportBatchDetail();
+  }
+
+  function renderExportBatchDetail() {
+    var box = $('exportDetail');
+    if (!box) return;
+    if (!selectedExportBatch) { box.style.display = 'none'; return; }
+    var hist = exportHistory.filter(function (h) { return h.batchId === selectedExportBatch; })[0];
+    var rows = exportBatchRows(allResults, selectedExportBatch);
+    box.style.display = 'block';
+    $('exportDetailTitle').textContent = 'Isi Export ' + selectedExportBatch;
+    var info = fmt(rows.length) + ' baris tampil';
+    if (hist && hist.rowCount != null && rows.length < hist.rowCount) {
+      info += ' dari ' + fmt(hist.rowCount) + ' baris saat export — sisanya sudah ter-export ulang di batch lain, jadi stempelnya berpindah.';
+    }
+    if (hist && hist.exportedAt) info += ' Diexport ' + fmtDateTime(hist.exportedAt) + '.';
+    $('exportDetailInfo').textContent = info;
+    var tbody = $('exportDetailBody');
+    tbody.innerHTML = '';
+    rows.forEach(function (r) {
+      var tr = document.createElement('tr');
+      function td(text, cls) { var d = document.createElement('td'); d.textContent = text; if (cls) d.className = cls; tr.appendChild(d); return d; }
+      td(r.item); td(r.description || '-'); td(r.location); td(r.inspector || '-'); td(r.file || '-');
+      td(fmt(r.qtySO), 'num');
+      td(r.qtySistemBin == null ? '-' : fmt(r.qtySistemBin), 'num');
+      td(r.selisih == null ? '-' : (r.selisih > 0 ? '+' : '') + fmt(r.selisih), 'num');
+      var tdS = document.createElement('td'); tdS.appendChild(el('span', statusClass(r.status), r.status)); tr.appendChild(tdS);
+      td(keteranganForRow(r, zoneAvailableFor));
+      tbody.appendChild(tr);
+    });
+  }
+
   function renderTable(baseRes) {
     var locSel = $('filterLocation');
     var curLoc = locSel.value;
@@ -1321,11 +1413,18 @@
       var tdE = document.createElement('td');
       if (ann.exportStatus === 'SUDAH') {
         tdE.appendChild(el('span', 'badge cocok', 'Sudah di-export' + (ann.exportedAt ? ', ' + fmtTime(ann.exportedAt) : '')));
+        if (ann.exportBatchId) {
+          var detB = document.createElement('div');
+          detB.className = 'export-detail';
+          detB.textContent = ann.exportBatchId;
+          tdE.appendChild(detB);
+        }
       } else if (ann.exportStatus === 'BERUBAH') {
         tdE.appendChild(el('span', 'badge berubah', 'Ada perubahan'));
         var det = document.createElement('div');
         det.className = 'export-detail';
-        det.textContent = 'dulu ' + fmtDiff(ann.lastExportedSelisih) + ' → kini ' + fmtDiff(r.selisih);
+        det.textContent = 'dulu ' + fmtDiff(ann.lastExportedSelisih) + ' → kini ' + fmtDiff(r.selisih) +
+          (ann.exportBatchId ? ' (' + ann.exportBatchId + ')' : '');
         tdE.appendChild(det);
       } else {
         tdE.appendChild(el('span', 'badge belum', 'Belum di-export'));
@@ -1484,6 +1583,7 @@
       });
     }).then(function () {
       exportBatches.push(batchId);
+      exportHistory.push({ batchId: batchId, exportedAt: exportedAt, rowCount: rows.length, fileNames: fileNames.join(', ') });
       rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; });
       allocs.forEach(function (a) { zoneAllocations.push({ batchId: batchId, item: a.item, location: a.location, zone: a.zone, qty: a.qty, allocatedAt: exportedAt }); });
       refresh();
@@ -1495,6 +1595,7 @@
         // hanya pemakaian zone yang gagal. Samakan tampilan dengan Supabase
         // untuk status export, tapi ledger zone tetap belum berkurang.
         exportBatches.push(batchId);
+        exportHistory.push({ batchId: batchId, exportedAt: exportedAt, rowCount: rows.length, fileNames: fileNames.join(', ') });
         rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; });
         refresh();
         showStatus('File terunduh dan status export tersimpan, tetapi pemakaian stock zone GAGAL tercatat' + msg.slice(5) + ' Ketersediaan zone di tabel belum berkurang.', true);
@@ -1539,7 +1640,9 @@
       stockIndex = null; stockIndexes = { Lyra: null, MNH: null }; baselineMetas = { Lyra: null, MNH: null };
       zoneStockIndexes = { Lyra: null, MNH: null }; zoneStockIndex = null; zoneAllocations = []; zoneMetas = { Lyra: null, MNH: null };
       sessions = []; allResults = [];
-      exportBatches = []; exportAnn = {};
+      exportBatches = []; exportHistory = []; exportAnn = {};
+      expPage = 0; expSearch = ''; selectedExportBatch = null;
+      var es = $('expSearch'); if (es) es.value = '';
       stockFilter = ''; stockSearch = ''; stockPage = 0; stockPT = '';
       var sfL = $('stockFileLyra'); if (sfL) sfL.value = '';
       var sfM = $('stockFileMnh'); if (sfM) sfM.value = '';
@@ -1811,6 +1914,9 @@
     $('sessSearch').addEventListener('input', function (e) { sessSearch = e.target.value; sessPage = 0; refresh(); });
     $('sessPrevBtn').addEventListener('click', function () { if (sessPage > 0) { sessPage--; refresh(); } });
     $('sessNextBtn').addEventListener('click', function () { sessPage++; refresh(); });
+    $('expSearch').addEventListener('input', function (e) { expSearch = e.target.value; expPage = 0; refresh(); });
+    $('expPrevBtn').addEventListener('click', function () { if (expPage > 0) { expPage--; refresh(); } });
+    $('expNextBtn').addEventListener('click', function () { expPage++; refresh(); });
     $('stockFilter').addEventListener('change', function (e) { stockFilter = e.target.value; stockPage = 0; renderStockList(); });
     $('stockPTFilter').addEventListener('change', function (e) { stockPT = e.target.value; stockPage = 0; renderStockList(); });
     $('stockSearch').addEventListener('input', function (e) { stockSearch = e.target.value; stockPage = 0; renderStockList(); });

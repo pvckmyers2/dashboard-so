@@ -598,5 +598,24 @@ so.editResultItemCode(rowHilang, 'TIDAKADA123', merged);
 check('edit ke kode tidak ada: ITEM TIDAK ADA', rowHilang.status, 'ITEM TIDAK ADA');
 check('edit ke kode tidak ada: deskripsi dibersihkan', rowHilang.description, '');
 
+// 16. Riwayat Export (isi batch + urutan terbaru di atas)
+console.log('== 16. Riwayat Export ==');
+const batchRows16 = [
+  { item: 'A', exportBatchId: 'EXP-20261212-001' },
+  { item: 'B', exportBatchId: 'EXP-20261212-002' },
+  { item: 'C', exportBatchId: 'EXP-20261212-001' },
+  { item: 'D', exportBatchId: null },
+];
+check('isi batch 001 = A,C', so.exportBatchRows(batchRows16, 'EXP-20261212-001').map((r) => r.item), ['A', 'C']);
+check('isi batch tidak ada = kosong', so.exportBatchRows(batchRows16, 'EXP-20261212-099'), []);
+const hist16 = [
+  { batchId: 'EXP-20261212-001', exportedAt: '2026-12-12T01:48:00Z' },
+  { batchId: 'EXP-20261212-003', exportedAt: '2026-12-12T02:32:41Z' },
+  { batchId: 'EXP-20261212-002', exportedAt: '2026-12-12T02:00:49Z' },
+];
+check('riwayat urut terbaru di atas', so.sortExportHistory(hist16).map((h) => h.batchId),
+  ['EXP-20261212-003', 'EXP-20261212-002', 'EXP-20261212-001']);
+check('riwayat kosong aman', so.sortExportHistory([]), []);
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);
