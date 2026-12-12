@@ -34,7 +34,7 @@ const stock = so.buildStockIndex(stockRows);
 check('total baris stock', stock.totalRows, 5445);
 check('item unik stock', stock.distinctItems, 2991);
 check('bin stock', stock.distinctBins, 448);
-check('total qty stock', stock.totalQty, 870789.6);
+check('total qty stock (Quantity - Pick Qty)', Math.round(stock.totalQty * 10) / 10, 860063);
 
 // 2. Sesi masuk satu per satu (append)
 console.log('== 2. Sesi SO masuk satu per satu (append) ==');
@@ -72,7 +72,7 @@ check('lebih', sum.lebih, 5);
 check('kurang', sum.kurang, 10);
 check('tidak ditemukan', sum.tidakDitemukan, 2);
 check('total qty SO', sum.totalQtySO, 10246);
-check('total qty sistem di bin', sum.totalQtySistemBin, 9568);
+check('total qty sistem di bin', sum.totalQtySistemBin, 9552);
 check('item unik SO', sum.distinctSOItems, 30);
 
 // per lokasi
@@ -90,7 +90,7 @@ const missing = allResults.find((r) => r.item === '356700');
 check('356700 ITEM TIDAK ADA', missing.status, 'ITEM TIDAK ADA');
 const biggest = allResults.filter((r) => r.selisih != null).sort((a, b) => Math.abs(b.selisih) - Math.abs(a.selisih)).slice(0, 4)
   .map((r) => r.item + ':' + r.selisih);
-check('selisih terbesar', biggest, ['200807319:-332', '200807216:-145', '200457120:63', '400028909:-58']);
+check('selisih terbesar', biggest, ['200807319:-332', '200807216:-143', '200457120:65', '400028909:-58']);
 
 // tanggal SO berbeda-beda (4 tanggal) — filter per tanggal bekerja
 const dates = [...new Set(sessions.map((s) => s.soDate))].sort();
@@ -285,7 +285,7 @@ const lyr = stock; // baseline lama = file Lyra (item_bin_location_111226.xlsx)
 check('MNH total baris', mnh.totalRows, 1762);
 check('MNH item unik', mnh.distinctItems, 1468);
 check('MNH bin (bukan zona)', mnh.distinctBins, 124);
-check('MNH total qty', Math.round(mnh.totalQty * 10) / 10, 28864);
+check('MNH total qty (Quantity - Pick Qty)', Math.round(mnh.totalQty * 10) / 10, 27469);
 check('MNH 851600/PA23 = 5', mnh.byBin['851600|PA23'], 5);
 check('MNH F0630/ACC16 = 19', mnh.byBin['F0630|ACC16'], 19);
 check('Lyra 851600/PA23 = 410', lyr.byBin['851600|PA23'], 410);
@@ -297,7 +297,7 @@ const merged = so.mergeStockIndexes({ Lyra: lyr, MNH: mnh });
 check('gabung total baris', merged.totalRows, 7207);
 check('gabung item unik', merged.distinctItems, 4363);
 check('gabung bin unik', merged.distinctBins, 504);
-check('gabung total qty', Math.round(merged.totalQty * 10) / 10, 899653.6);
+check('gabung total qty', Math.round(merged.totalQty * 10) / 10, 887532);
 check('gabung PT', merged.pts, ['Lyra', 'MNH']);
 check('gabung 851600/PA23 = 415', merged.byBin['851600|PA23'], 415);
 check('gabung 851600/PA23 rincian', merged.byBinPT['851600|PA23'], { Lyra: 410, MNH: 5 });
@@ -367,7 +367,7 @@ check('recompute satu baris status', oneRow.status, 'KURANG');
 const sessLT2H = reSessions.find((s) => s.id === 'sess-PI20261014002-RAH-LT2.csv');
 check('recompute sesi LT2H cocok', sessLT2H.cocok, 2);
 check('recompute sesi LT2H kurang', sessLT2H.kurang, 5);
-check('recompute sesi LT2H total qty sistem', sessLT2H.totalQtySistemBin, 2240);
+check('recompute sesi LT2H total qty sistem', sessLT2H.totalQtySistemBin, 2235);
 
 // Semua Item Stock dengan baseline gabungan
 const mergedList = so.buildStockItemList(merged, allResults, sessions);
@@ -419,23 +419,23 @@ const ztMnh = so.buildStockIndex(ztMnhRows);
 check('zone Lyra total baris', ztLyra.totalRows, 6455);
 check('zone Lyra item unik', ztLyra.distinctItems, 2893);
 check('zone Lyra bin', ztLyra.distinctBins, 473);
-check('zone Lyra total qty', Math.round(ztLyra.totalQty * 100) / 100, 1528784.25);
+check('zone Lyra total qty (Quantity - Pick Qty)', Math.round(ztLyra.totalQty * 100) / 100, 1519648.25);
 check('zone Lyra zonanya MODA/TATYA', so.distinctZoneCodes(ztLyraRows).sort(), ['MODA', 'TATYA']);
 check('zone MNH total baris', ztMnh.totalRows, 1909);
 check('zone MNH item unik', ztMnh.distinctItems, 1632);
 check('zone MNH bin (bukan zona)', ztMnh.distinctBins, 206);
-check('zone MNH total qty', Math.round(ztMnh.totalQty * 100) / 100, 23905);
+check('zone MNH total qty (Quantity - Pick Qty)', Math.round(ztMnh.totalQty * 100) / 100, 23242);
 check('zone MNH zonanya MODA/TATYA', so.distinctZoneCodes(ztMnhRows).sort(), ['MODA', 'TATYA']);
 // Gabung zone Lyra + MNH (sama seperti baseline: jumlah per item+bin, rincian PT)
 const zoneMerged = so.mergeStockIndexes({ Lyra: ztLyra, MNH: ztMnh });
 check('zone gabung total baris', zoneMerged.totalRows, 8364);
 check('zone gabung item unik', zoneMerged.distinctItems, 3772);
 check('zone gabung bin unik', zoneMerged.distinctBins, 522);
-check('zone gabung total qty', Math.round(zoneMerged.totalQty * 100) / 100, 1552689.25);
+check('zone gabung total qty', Math.round(zoneMerged.totalQty * 100) / 100, 1542890.25);
 // Ketersediaan zone untuk 5 baris LEBIH yang ada sekarang (cek induk):
-// 200457120 butuh +63 tapi zone cuma 8; 4 lainnya zone 0.
-check('zone 200457120 rincian', zoneMerged.byItemPT['200457120'], { Lyra: 8 });
-check('zone 200457120 total', zoneMerged.byItem['200457120'].total, 8);
+// 200457120 butuh +65; zone-nya Quantity 8 Pick 8 -> net 0. 4 lainnya zone 0.
+check('zone 200457120 rincian (net 0)', zoneMerged.byItemPT['200457120'], { Lyra: 0 });
+check('zone 200457120 total (net 0)', zoneMerged.byItem['200457120'].total, 0);
 check('zone 400110365 total 0', zoneMerged.byItem['400110365'].total, 0);
 check('zone 204127414 total 0', zoneMerged.byItem['204127414'].total, 0);
 check('zone 530812 total 0', zoneMerged.byItem['530812'].total, 0);
@@ -469,7 +469,7 @@ check('ket ITEM TIDAK ADA file zone belum dimuat', ket({ status: 'ITEM TIDAK ADA
 
 // 10b. Keterangan LEBIH dengan data zone ASLI (belum ada pemakaian export)
 const zoneAvail = (item) => so.zoneRemaining(zoneMerged, [], item);
-check('ket asli 200457120 = 8', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 8');
+check('ket asli 200457120 = 0 (zone net 0)', ket({ status: 'LEBIH', item: '200457120', selisih: 65 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
 check('ket asli 400110365 = 0', ket({ status: 'LEBIH', item: '400110365', selisih: 3 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
 check('ket asli 204127414 = 0', ket({ status: 'LEBIH', item: '204127414', selisih: 24 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
 check('ket asli 530812 = 0', ket({ status: 'LEBIH', item: '530812', selisih: 7 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
@@ -478,7 +478,7 @@ check('ket asli ITEM TIDAK ADA 413603 ada di zone MODA 193', ket({ status: 'ITEM
 check('ket asli ITEM TIDAK ADA 413401 tidak ada di zone', ket({ status: 'ITEM TIDAK ADA', item: '413401' }, zoneAvail), '—');
 // 5 baris LEBIH di data asli memang item-item itu:
 const lebihAsli = allResults.filter((r) => r.status === 'LEBIH').map((r) => r.item + ':' + r.selisih).sort();
-check('5 baris LEBIH asli', lebihAsli, ['200457120:63', '204127414:24', '400110365:3', '530808:3', '530812:7']);
+check('5 baris LEBIH asli', lebihAsli, ['200457120:65', '204127414:27', '400110365:3', '530808:4', '530812:15']);
 
 // 10c. Ledger: stock berkurang per export (index sintetis, item TEST1 awal 100)
 const zIdx = so.buildStockIndexFromCompact([['TEST1', 'MODA1', 100, 'Item test', 'PCS'], ['TEST2', 'TATYA1', 50, 'Item test 2', 'PCS']]);
@@ -531,7 +531,7 @@ check('CSV header Keterangan setelah Status', ketHead.indexOf('Keterangan'), ket
 const lineKurang = csvKetLines.find((l) => l.indexOf('400028909') === 0);
 check('CSV baris KURANG keterangannya Diproses di ERP', lineKurang.indexOf('Diproses di ERP') !== -1, true);
 const lineLebih = csvKetLines.find((l) => l.indexOf('200457120') === 0);
-check('CSV baris LEBIH keterangannya ZONE MODA/TATYA: 8', lineLebih.indexOf('ZONE MODA/TATYA: 8') !== -1, true);
+check('CSV baris LEBIH keterangannya ZONE MODA/TATYA: 0', lineLebih.indexOf('ZONE MODA/TATYA: 0') !== -1, true);
 const csvKetNoZone = so.buildExportCSV(allResults, sessById, 'EXP-20261211-003', (r) => ({ exportStatus: 'BELUM', lastExportedSelisih: null, koreksi: null }), csvPtOf);
 const lineLebihNoZone = csvKetNoZone.replace(/^\uFEFF/, '').split('\r\n').find((l) => l.indexOf('200457120') === 0);
 check('CSV tanpa data zone: LEBIH = file zone belum dimuat', lineLebihNoZone.indexOf('file zone belum dimuat') !== -1, true);
@@ -588,8 +588,8 @@ const rowKV = { item: 'KV20X20', location: 'lt 3B', qtySO: 238, status: 'ITEM TI
 check('edit KV20X20 -> kv020x020 (huruf kecil dinormalkan)', so.editResultItemCode(rowKV, 'kv020x020', merged), 'KV20X20');
 check('edit KV: kode jadi KV020X020', rowKV.item, 'KV020X020');
 check('edit KV: status KURANG', rowKV.status, 'KURANG');
-check('edit KV: qty sistem di bin LT3B = 308 (MNH)', rowKV.qtySistemBin, 308);
-check('edit KV: selisih -70', rowKV.selisih, -70);
+check('edit KV: qty sistem di bin LT3B = 262 (308 - Pick 46)', rowKV.qtySistemBin, 262);
+check('edit KV: selisih -24', rowKV.selisih, -24);
 check('edit kode sama = tidak berubah', so.editResultItemCode(rowKV, 'KV020X020', merged), null);
 check('edit kode kosong = tidak berubah', so.editResultItemCode(rowKV, '   ', merged), null);
 check('edit kode tetap KV020X020 setelah edit gagal', rowKV.item, 'KV020X020');
@@ -631,6 +631,22 @@ const cmpSpasi = so.compareSession(merged, parsedSpasi, 'PI20261212002-ran-lt.cs
 check('compareSession: lokasi baris LT3B', cmpSpasi.results[0].location, 'LT3B');
 check('compareSession: lokasi sesi LT3B', cmpSpasi.session.location, 'LT3B');
 check('compareSession: tetap ketemu bin LT3B (COCOK)', cmpSpasi.results[0].status, 'COCOK');
+
+// 18. Qty sistem = Quantity dikurang Pick Qty
+console.log('== 18. Quantity dikurang Pick Qty ==');
+const idxPick = so.buildStockIndex([
+  ['Item No.', 'Description', 'Quantity', 'Pick Qty.', 'Bin Code', 'Unit of Measure Code', 'Zone Code'],
+  ['ITEM1', 'Satu', 100, 30, 'BIN1', 'PCS', 'SENTUL'],
+  ['ITEM2', 'Dua', 9, 87, 'BIN2', 'PCS', 'SENTUL'],
+]);
+check('qty bin = Quantity - Pick', idxPick.byBin['ITEM1|BIN1'], 70);
+check('qty total = Quantity - Pick', idxPick.byItem['ITEM1'].total, 70);
+check('net negatif dipertahankan apa adanya', idxPick.byBin['ITEM2|BIN2'], -78);
+const idxNoPick = so.buildStockIndex([
+  ['Item No.', 'Description', 'Quantity', 'Bin Code', 'Unit of Measure Code'],
+  ['ITEM1', 'Satu', 100, 'BIN1', 'PCS'],
+]);
+check('tanpa kolom Pick Qty: qty = Quantity', idxNoPick.byBin['ITEM1|BIN1'], 100);
 
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);

@@ -108,7 +108,7 @@
     if (headerIdx === -1) return { error: 'Kolom "Item No." tidak ditemukan di file stock.', byBin: {}, byItem: {}, totalRows: 0, distinctItems: 0, distinctBins: 0, totalQty: 0, compactRows: [] };
     function col(name) { for (var k = 0; k < header.length; k++) if (header[k] === name) return k; return -1; }
     var iItem = col('item no.'), iDesc = col('description'), iQty = col('quantity'),
-        iBin = col('bin code'), iUom = col('unit of measure code');
+        iPick = col('pick qty.'), iBin = col('bin code'), iUom = col('unit of measure code');
     var byBin = {}, byItem = {}, totalQty = 0, dataRows = 0, compactRows = [];
     var bins = {}, descs = {}, uoms = {};
     for (var i = headerIdx + 1; i < rows.length; i++) {
@@ -116,7 +116,9 @@
       var item = normalizeItemNo(cells[iItem]);
       if (!item) continue;
       var bin = normKey(cells[iBin]);
-      var qty = parseQty(cells[iQty]);
+      // Qty sistem = Quantity dikurang Pick Qty (barang yang sudah di-pick
+      // tidak lagi fisik di bin). File tanpa kolom Pick Qty dianggap pick 0.
+      var qty = parseQty(cells[iQty]) - (iPick >= 0 ? parseQty(cells[iPick]) : 0);
       var desc = iDesc >= 0 ? normStr(cells[iDesc]) : '';
       var uom = iUom >= 0 ? normStr(cells[iUom]) : '';
       dataRows++; totalQty += qty; bins[bin] = true;
