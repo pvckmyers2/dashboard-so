@@ -654,5 +654,43 @@ const idxNoPick = so.buildStockIndex([
 ]);
 check('tanpa kolom Pick Qty: qty = Quantity', idxNoPick.byBin['ITEM1|BIN1'], 100);
 
+// 19. Baris ter-export yang selisihnya berubah (baseline/rumus berubah)
+console.log('== 19. Ada perubahan karena baseline berubah ==');
+const sess19 = [{ id: 's1', soDate: '2026-12-12', uploadedAt: '2026-12-12T01:00:00Z' },
+                { id: 's2', soDate: '2026-12-12', uploadedAt: '2026-12-12T02:00:00Z' }];
+function row19(sessionId, item, location, selisih, tersimpan, batch) {
+  return { sessionId, item, location, selisih, selisihTersimpan: tersimpan,
+           exportBatchId: batch, exportedAt: batch ? '2026-12-12T02:32:41Z' : null, file: 'f.csv' };
+}
+// Kasus KV020X020: ter-export -70, rumus baru -24 -> BERUBAH koreksi +46.
+const rKV = row19('s1', 'KV020X020', 'LT3B', -24, -70, 'EXP-20261212-005');
+const annKV = so.computeExportStatus([rKV], sess19)[so.exportRowKey(rKV)];
+check('ter-export berubah: BERUBAH', annKV.exportStatus, 'BERUBAH');
+check('ter-export berubah: patokan -70', annKV.lastExportedSelisih, -70);
+check('ter-export berubah: koreksi +46', annKV.koreksi, 46);
+// Tidak berubah -> tetap SUDAH.
+const rSama = row19('s1', 'KV040X060', 'LT3B', 1, 1, 'EXP-20261212-005');
+check('ter-export sama: SUDAH', so.computeExportStatus([rSama], sess19)[so.exportRowKey(rSama)].exportStatus, 'SUDAH');
+// Baris lama berubah TAPI ada hitungan ulang lebih baru: lama tetap SUDAH,
+// koreksi hanya di baris terbaru (tidak dobel).
+const rLama = row19('s1', 'CMK/E59', 'ACC12', -4, -6, 'EXP-20261212-004');
+const rBaru = row19('s2', 'CMK/E59', 'ACC12', 0, 0, null);
+const annE59 = so.computeExportStatus([rLama, rBaru], sess19);
+check('lama berubah + ada recount: lama SUDAH', annE59[so.exportRowKey(rLama)].exportStatus, 'SUDAH');
+check('recount: BERUBAH', annE59[so.exportRowKey(rBaru)].exportStatus, 'BERUBAH');
+check('recount: patokan dari baris lama -6', annE59[so.exportRowKey(rBaru)].lastExportedSelisih, -6);
+check('recount: koreksi +6 (bukan dobel)', annE59[so.exportRowKey(rBaru)].koreksi, 6);
+// CSV: kolom Selisih baris BERUBAH = koreksi, bukan selisih penuh.
+const csv19 = so.buildExportCSV(
+  [Object.assign({ description: 'KANVAS', barcode: '', inspector: 'rangga', qtySO: 238,
+                   qtySistemBin: 262, qtySistemTotal: 262, status: 'KURANG', uomSistem: 'PCS' }, rKV)],
+  { s1: { soDate: '2026-12-12' } }, 'EXP-20261212-007',
+  (r) => annKV, null, () => 'Diproses di ERP');
+const line19 = csv19.split('\r\n')[1].split(',');
+check('CSV Selisih = koreksi +46', line19[9], '46');
+check('CSV Selisih Terakhir di-Export = -70', line19[17], '-70');
+check('CSV Koreksi = 46', line19[18], '46');
+check('CSV Selisih vs Sistem = -24', line19[19], '-24');
+
 console.log(`\nHasil: ${pass} lolos, ${fail} gagal`);
 process.exit(fail ? 1 : 0);

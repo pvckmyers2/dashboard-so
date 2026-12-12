@@ -421,16 +421,26 @@
   // Status export per baris. Dihitung dari SELURUH hasil (bukan hanya yang
   // terfilter tanggal/sesi), karena baris terbaru untuk satu item+bin bisa
   // berada di luar filter yang sedang tampil.
-  // results: [{item, location, selisih, sessionId, file, exportBatchId, exportedAt}]
+  // results: [{item, location, selisih, selisihTersimpan, sessionId, file,
+  //   exportBatchId, exportedAt}] — selisihTersimpan adalah selisih yang
+  //   tersimpan di database untuk baris itu. Untuk baris ter-export, nilai
+  //   itu adalah patokan selisih yang terakhir di-export/diproses ERP:
+  //   recordExport menulis selisih saat export ke database, dan hitung ulang
+  //   karena baseline berubah hanya mengubah tampilan, bukan patokan ini.
   // sessions: [{id, soDate, uploadedAt}] — untuk menentukan baris terbaru.
   // Mengembalikan peta kunci-baris -> {exportStatus, exportBatchId, exportedAt,
   //   lastExportedSelisih, koreksi} dengan exportStatus:
   //   'BELUM'  — baris ini belum pernah di-export dan tidak ada export
   //              sebelumnya untuk item+bin yang sama.
-  //   'SUDAH'  — baris ini pernah di-export, ATAU hasil terbaru untuk item+bin
-  //              ini selisihnya SAMA dengan yang terakhir di-export.
-  //   'BERUBAH' — hasil terbaru untuk item+bin ini selisihnya BERBEDA dari yang
-  //              terakhir di-export; koreksi = selisih baru - selisih lama.
+  //   'SUDAH'  — baris ini pernah di-export dan selisihnya tidak berubah dari
+  //              patokan, ATAU hasil terbaru untuk item+bin ini selisihnya
+  //              SAMA dengan patokan terakhir di-export.
+  //   'BERUBAH' — hasil terbaru untuk item+bin ini selisihnya BERBEDA dari
+  //              patokan terakhir di-export (hitungan ulang di file baru,
+  //              ATAU baris ter-export yang sama berubah karena baseline/
+  //              rumus berubah); koreksi = selisih baru - patokan. Hanya
+  //              baris TERBARU yang bisa BERUBAH supaya koreksi tidak dobel
+  //              bila ada hitungan ulang yang lebih baru.
   function computeExportStatus(results, sessions) {
     var sessById = {};
     (sessions || []).forEach(function (s) { sessById[s.id] = s; });
@@ -449,22 +459,31 @@
       var exported = rows.filter(function (r) { return !!r.exportBatchId; });
       var lastExported = exported.length ? exported[exported.length - 1] : null;
       var newest = rows[rows.length - 1];
+      // Patokan selisih terakhir di-export untuk satu baris ter-export.
+      function benchmarkOf(r) { return r.selisihTersimpan != null ? r.selisihTersimpan : r.selisih; }
       rows.forEach(function (r) {
         var ann = { exportStatus: 'BELUM', exportBatchId: null, exportedAt: null, lastExportedSelisih: null, koreksi: null };
         if (r.exportBatchId) {
-          ann.exportStatus = 'SUDAH';
           ann.exportBatchId = r.exportBatchId;
           ann.exportedAt = r.exportedAt || null;
-          ann.lastExportedSelisih = r.selisih;
+          ann.lastExportedSelisih = benchmarkOf(r);
+          if (r === newest && r.selisih !== benchmarkOf(r)) {
+            // Baris ter-export yang sama berubah (baseline/rumus/edit kode):
+            // ERP sudah memproses patokan lama, jadi tampilkan koreksinya.
+            ann.exportStatus = 'BERUBAH';
+            ann.koreksi = (r.selisih == null || benchmarkOf(r) == null) ? null : r.selisih - benchmarkOf(r);
+          } else {
+            ann.exportStatus = 'SUDAH';
+          }
         } else if (lastExported && r === newest) {
           ann.exportBatchId = lastExported.exportBatchId;
           ann.exportedAt = lastExported.exportedAt || null;
-          ann.lastExportedSelisih = lastExported.selisih;
-          if (r.selisih === lastExported.selisih) {
+          ann.lastExportedSelisih = benchmarkOf(lastExported);
+          if (r.selisih === benchmarkOf(lastExported)) {
             ann.exportStatus = 'SUDAH';
           } else {
             ann.exportStatus = 'BERUBAH';
-            ann.koreksi = (r.selisih == null || lastExported.selisih == null) ? null : r.selisih - lastExported.selisih;
+            ann.koreksi = (r.selisih == null || benchmarkOf(lastExported) == null) ? null : r.selisih - benchmarkOf(lastExported);
           }
         }
         out[exportRowKey(r)] = ann;
@@ -968,7 +987,7 @@
             return { dbId: r.id, sessionId: r.session_id, item: r.item_no, description: r.description || '', uomSistem: r.uom_sistem || '',
               barcode: r.barcode || '', productNameAsli: r.item_no, inspector: r.inspector || '', location: normalizeLocation(r.location),
               file: r.file_name, qtySO: r.qty_so, uomSO: '', qtySistemBin: r.qty_sistem_bin, qtySistemTotal: r.qty_sistem_total,
-              selisih: r.selisih, status: r.status,
+              selisih: r.selisih, selisihTersimpan: r.selisih, status: r.status,
               exportBatchId: r.export_batch_id || null, exportedAt: r.exported_at || null };
           });
         }
@@ -1061,15 +1080,23 @@
         });
       });
       return chain;
-    }).then(function () { return true; }).catch(function (err) { session.saveError = err.message; return false; });
+    }).then(function () {
+      results.forEach(function (r) { r.selisihTersimpan = r.selisih; });
+      return true;
+    }).catch(function (err) { session.saveError = err.message; return false; });
   }
 
   // Simpan hasil edit kode item ke Supabase: baris hasil yang sama (id bila
   // ada, kalau tidak sesi + kode lama + lokasi) + ringkasan sesinya.
   function saveItemCodeEdit(r, oldCode) {
     if (!sbReady) return Promise.resolve(false);
-    var payload = { item_no: r.item, description: r.description, qty_sistem_bin: r.qtySistemBin,
-      selisih: r.selisih, status: r.status, qty_sistem_total: r.qtySistemTotal, uom_sistem: r.uomSistem };
+    // Baris yang sudah ter-export: selisih/qty/status di database adalah
+    // patokan yang sudah diproses ERP — jangan ditimpa hasil edit, supaya
+    // perubahan tampil sebagai "Ada perubahan" dengan koreksinya.
+    var payload = r.exportBatchId
+      ? { item_no: r.item, description: r.description, uom_sistem: r.uomSistem }
+      : { item_no: r.item, description: r.description, qty_sistem_bin: r.qtySistemBin,
+          selisih: r.selisih, status: r.status, qty_sistem_total: r.qtySistemTotal, uom_sistem: r.uomSistem };
     var q = sb.from('so_results').update(payload);
     q = r.dbId ? q.eq('id', r.dbId)
                : q.eq('session_id', r.sessionId).eq('item_no', oldCode).eq('location', r.location);
@@ -1583,7 +1610,12 @@
       var chain = Promise.resolve();
       rows.forEach(function (r) {
         chain = chain.then(function () {
-          var q = sb.from('so_results').update({ export_batch_id: batchId, exported_at: exportedAt });
+          // Stempel export + keadaan terhitung saat export. Selisih yang
+          // ditulis ini menjadi patokan: bila baseline/rumus berubah sesudah
+          // export, baris tampil "Ada perubahan" dengan koreksinya.
+          var q = sb.from('so_results').update({ export_batch_id: batchId, exported_at: exportedAt,
+            selisih: r.selisih, qty_sistem_bin: r.qtySistemBin, qty_sistem_total: r.qtySistemTotal,
+            status: r.status, description: r.description, uom_sistem: r.uomSistem });
           // Utamakan id baris: lokasi lama di database bisa masih berformat
           // lama (mis. "lt 3B") sedangkan di halaman sudah ternormalisasi.
           return r.dbId != null ? q.eq('id', r.dbId)
@@ -1604,7 +1636,7 @@
     }).then(function () {
       exportBatches.push(batchId);
       exportHistory.push({ batchId: batchId, exportedAt: exportedAt, rowCount: rows.length, fileNames: fileNames.join(', ') });
-      rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; });
+      rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; r.selisihTersimpan = r.selisih; });
       allocs.forEach(function (a) { zoneAllocations.push({ batchId: batchId, item: a.item, location: a.location, zone: a.zone, qty: a.qty, allocatedAt: exportedAt }); });
       refresh();
       showStatus('Export ' + batchId + ' tersimpan: ' + rows.length + ' baris ditandai "Sudah di-export"' + (allocs.length ? ' dan stock zone berkurang ' + allocs.length + ' alokasi.' : '.'), false);
@@ -1616,7 +1648,7 @@
         // untuk status export, tapi ledger zone tetap belum berkurang.
         exportBatches.push(batchId);
         exportHistory.push({ batchId: batchId, exportedAt: exportedAt, rowCount: rows.length, fileNames: fileNames.join(', ') });
-        rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; });
+        rows.forEach(function (r) { r.exportBatchId = batchId; r.exportedAt = exportedAt; r.selisihTersimpan = r.selisih; });
         refresh();
         showStatus('File terunduh dan status export tersimpan, tetapi pemakaian stock zone GAGAL tercatat' + msg.slice(5) + ' Ketersediaan zone di tabel belum berkurang.', true);
       } else {
