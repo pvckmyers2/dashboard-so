@@ -212,11 +212,17 @@ const sessById = { 'sess-A': sessA, 'sess-B': sessB, 'sess-C': sessC };
 const annOf = (r) => ann[key(r)];
 const csv = so.buildExportCSV(expRows, sessById, 'EXP-20261211-002', annOf);
 const csvLines = csv.replace(/^\uFEFF/, '').split('\r\n');
-check('CSV header kolom baru', csvLines[0].split(',').slice(-3), ['Export Batch', 'Selisih Terakhir di-Export', 'Koreksi']);
+check('CSV header kolom baru', csvLines[0].split(',').slice(-4), ['Export Batch', 'Selisih Terakhir di-Export', 'Koreksi', 'Selisih vs Sistem']);
 const cols = (line) => line.split(',');
-check('CSV baris BERUBAH: batch + dulu -3 + koreksi 3', cols(csvLines[4]).slice(-3), ['EXP-20261211-002', '-3', '3']);
-check('CSV export pertama: selisih terakhir + koreksi kosong', cols(csvLines[6]).slice(-3), ['EXP-20261211-002', '', '']);
-check('CSV baris SUDAH ulang: selisih terakhir -3, koreksi kosong', cols(csvLines[1]).slice(-3), ['EXP-20261211-002', '-3', '']);
+check('CSV baris BERUBAH: batch + dulu -3 + koreksi 3 + vs sistem 0', cols(csvLines[4]).slice(-4), ['EXP-20261211-002', '-3', '3', '0']);
+check('CSV export pertama: selisih terakhir + koreksi kosong, vs sistem 5', cols(csvLines[6]).slice(-4), ['EXP-20261211-002', '', '', '5']);
+check('CSV baris SUDAH ulang: selisih terakhir -3, koreksi kosong, vs sistem -3', cols(csvLines[1]).slice(-4), ['EXP-20261211-002', '-3', '', '-3']);
+// Kolom Selisih (indeks 9) = angka yg aman diproses ERP ke stok bin saat ini:
+// BERUBAH -> koreksi saja; SUDAH ulang -> 0; export pertama -> selisih penuh.
+check('CSV Selisih BERUBAH = koreksi +3 (bukan 0)', cols(csvLines[4])[9], '3');
+check('CSV Selisih SUDAH ulang = 0 (tidak dobel)', cols(csvLines[1])[9], '0');
+check('CSV Selisih hitungan ulang sama = 0', cols(csvLines[2])[9], '0');
+check('CSV Selisih export pertama = penuh 5', cols(csvLines[6])[9], '5');
 // Filter status export (dipakai renderTable + exportCSV)
 const withStatus = expRows.map((r) => Object.assign({}, r, { exportStatus: ann[key(r)].exportStatus }));
 check('filter Ada perubahan', so.filterDetailRows(withStatus, { exportStatus: 'BERUBAH' }).length, 1);
@@ -390,7 +396,7 @@ const csvMerged = so.buildExportCSV(allResults, sessById, 'EXP-20261211-003', (r
 const csvMergedLines = csvMerged.replace(/^\uFEFF/, '').split('\r\n');
 check('CSV header ada Rincian PT di Bin', csvMergedLines[0].indexOf('Rincian PT di Bin') !== -1, true);
 check('CSV header ada Rincian PT Total', csvMergedLines[0].indexOf('Rincian PT Total') !== -1, true);
-check('CSV header 3 kolom terakhir tetap', csvMergedLines[0].split(',').slice(-3), ['Export Batch', 'Selisih Terakhir di-Export', 'Koreksi']);
+check('CSV header 4 kolom terakhir tetap', csvMergedLines[0].split(',').slice(-4), ['Export Batch', 'Selisih Terakhir di-Export', 'Koreksi', 'Selisih vs Sistem']);
 const line319 = csvMergedLines.find((l) => l.indexOf('200807319') === 0);
 check('CSV 200807319 rincian total Lyra 1.480 + MNH 57', line319.indexOf('Lyra 1.480 + MNH 57') !== -1, true);
 const linePL = csvMergedLines.find((l) => l.indexOf('400110377') === 0 && l.indexOf('PL13') !== -1);

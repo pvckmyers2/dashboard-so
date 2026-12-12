@@ -617,8 +617,15 @@
   // Rincian PT Total, Keterangan (tepat setelah Status — sama seperti di tabel).
   // "Selisih Terakhir di-Export" kosong bila ini export pertama baris itu;
   // "Koreksi" kosong bila export pertama atau tidak ada perubahan.
+  // PENTING (dikonfirmasi Salim 2026-12-12): ERP memproses kolom "Selisih"
+  // sebagai penyesuaian stok bin. Jadi kolom Selisih di CSV = angka yang aman
+  // diproses ke stok bin SAAT INI: export pertama = selisih penuh; hitungan
+  // ulang (BERUBAH) = Koreksi saja (selisih baru - selisih yg sudah diproses),
+  // karena stok bin sudah bukan angka baseline lagi; export ulang tanpa
+  // perubahan = 0 supaya tidak dobel. Selisih penuh vs baseline tetap tampil
+  // di kolom terakhir "Selisih vs Sistem" untuk dibaca, bukan diproses.
   function buildExportCSV(rows, sessById, batchId, annOf, ptOf, ketOf) {
-    var head = ['Item No.', 'Deskripsi', 'Barcode', 'Lokasi/Bin', 'Inspector', 'File SO', 'Tanggal SO', 'Qty SO', 'Qty Sistem di Bin', 'Selisih', 'Status', 'Keterangan', 'Qty Sistem Total Semua Bin', 'UoM Sistem', 'Rincian PT di Bin', 'Rincian PT Total', 'Export Batch', 'Selisih Terakhir di-Export', 'Koreksi'];
+    var head = ['Item No.', 'Deskripsi', 'Barcode', 'Lokasi/Bin', 'Inspector', 'File SO', 'Tanggal SO', 'Qty SO', 'Qty Sistem di Bin', 'Selisih', 'Status', 'Keterangan', 'Qty Sistem Total Semua Bin', 'UoM Sistem', 'Rincian PT di Bin', 'Rincian PT Total', 'Export Batch', 'Selisih Terakhir di-Export', 'Koreksi', 'Selisih vs Sistem'];
     function esc(v) { var s = v == null ? '' : String(v); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
     var lines = [head.map(esc).join(',')];
     (rows || []).forEach(function (r) {
@@ -628,11 +635,15 @@
       var rincianBin = pb && pb.bin ? formatPTBreakdown(pb.bin) : '';
       var rincianTotal = pb && pb.total ? formatPTBreakdown(pb.total) : '';
       var ket = ketOf ? ketOf(r) : keteranganForRow(r);
+      var selisihDiproses = r.selisih;
+      if (ann && ann.koreksi != null) selisihDiproses = ann.koreksi;
+      else if (ann && ann.exportStatus === 'SUDAH' && ann.lastExportedSelisih != null && r.selisih != null) selisihDiproses = 0;
       lines.push([r.item, r.description, r.barcode, r.location, r.inspector, r.file, sess.soDate || '',
-        r.qtySO, r.qtySistemBin == null ? '' : r.qtySistemBin, r.selisih == null ? '' : r.selisih, r.status, ket,
+        r.qtySO, r.qtySistemBin == null ? '' : r.qtySistemBin, selisihDiproses == null ? '' : selisihDiproses, r.status, ket,
         r.qtySistemTotal, r.uomSistem, rincianBin, rincianTotal, batchId,
         ann && ann.lastExportedSelisih != null ? ann.lastExportedSelisih : '',
-        ann && ann.koreksi != null ? ann.koreksi : ''].map(esc).join(','));
+        ann && ann.koreksi != null ? ann.koreksi : '',
+        r.selisih == null ? '' : r.selisih].map(esc).join(','));
     });
     return '\uFEFF' + lines.join('\r\n');
   }
