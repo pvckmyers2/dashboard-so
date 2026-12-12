@@ -443,6 +443,10 @@
   //     memang barangnya selisih — pembaca paham dari perbandingan dengan
   //     kolom Selisih. JANGAN membunyikannya sebagai peringatan.
   // Data zone MODA/TATYA: dua file (Lyra + MNH), digabung per PT.
+  // ITEM TIDAK ADA: item tidak ada di baseline SENTUL, tapi mungkin tercatat
+  // di zone — tampilkan sisa stock zone-nya ("Ada di ZONE MODA/TATYA: X")
+  // supaya jelas itemnya nyangkut di zone, bukan hilang. Tidak ada di zone /
+  // file zone belum dimuat -> tetap '—' (jangan mengarang).
   function keteranganForRow(r, zoneAvailableFor) {
     if (!r) return '—';
     if (r.status === 'KURANG') return 'Diproses di ERP';
@@ -452,6 +456,12 @@
       if (avail === undefined) return 'Ambil stock dari ZONE MODA/TATYA — file zone belum dimuat';
       if (avail == null || avail <= 0) return 'Ambil stock dari ZONE MODA/TATYA: 0';
       return 'Ambil stock dari ZONE MODA/TATYA: ' + fmt(avail);
+    }
+    if (r.status === 'ITEM TIDAK ADA') {
+      if (typeof zoneAvailableFor !== 'function') return '—';
+      var z = zoneAvailableFor(r.item);
+      if (z === undefined || z === null) return '—';
+      return 'Ada di ZONE MODA/TATYA: ' + fmt(Math.max(0, z));
     }
     return '—';
   }

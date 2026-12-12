@@ -462,6 +462,10 @@ check('ket LEBIH zone 0', ket({ status: 'LEBIH', item: '200457120', selisih: 63 
 check('ket LEBIH zone cukup', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => 100), 'Ambil stock dari ZONE MODA/TATYA: 100');
 check('ket LEBIH zone pas (63=63)', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => 63), 'Ambil stock dari ZONE MODA/TATYA: 63');
 check('ket LEBIH zone lebih kecil dari selisih: tulis angkanya saja, tanpa alarm', ket({ status: 'LEBIH', item: '200457120', selisih: 63 }, () => 50), 'Ambil stock dari ZONE MODA/TATYA: 50');
+check('ket ITEM TIDAK ADA ada di zone', ket({ status: 'ITEM TIDAK ADA', item: '413603' }, () => 193), 'Ada di ZONE MODA/TATYA: 193');
+check('ket ITEM TIDAK ADA zone 0', ket({ status: 'ITEM TIDAK ADA', item: '413603' }, () => 0), 'Ada di ZONE MODA/TATYA: 0');
+check('ket ITEM TIDAK ADA tidak ada di zone', ket({ status: 'ITEM TIDAK ADA', item: '413401' }, () => null), '—');
+check('ket ITEM TIDAK ADA file zone belum dimuat', ket({ status: 'ITEM TIDAK ADA', item: '413603' }, () => undefined), '—');
 
 // 10b. Keterangan LEBIH dengan data zone ASLI (belum ada pemakaian export)
 const zoneAvail = (item) => so.zoneRemaining(zoneMerged, [], item);
@@ -470,6 +474,8 @@ check('ket asli 400110365 = 0', ket({ status: 'LEBIH', item: '400110365', selisi
 check('ket asli 204127414 = 0', ket({ status: 'LEBIH', item: '204127414', selisih: 24 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
 check('ket asli 530812 = 0', ket({ status: 'LEBIH', item: '530812', selisih: 7 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
 check('ket asli 530808 = 0', ket({ status: 'LEBIH', item: '530808', selisih: 3 }, zoneAvail), 'Ambil stock dari ZONE MODA/TATYA: 0');
+check('ket asli ITEM TIDAK ADA 413603 ada di zone MODA 193', ket({ status: 'ITEM TIDAK ADA', item: '413603' }, zoneAvail), 'Ada di ZONE MODA/TATYA: 193');
+check('ket asli ITEM TIDAK ADA 413401 tidak ada di zone', ket({ status: 'ITEM TIDAK ADA', item: '413401' }, zoneAvail), '—');
 // 5 baris LEBIH di data asli memang item-item itu:
 const lebihAsli = allResults.filter((r) => r.status === 'LEBIH').map((r) => r.item + ':' + r.selisih).sort();
 check('5 baris LEBIH asli', lebihAsli, ['200457120:63', '204127414:24', '400110365:3', '530808:3', '530812:7']);
