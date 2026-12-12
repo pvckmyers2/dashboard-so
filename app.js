@@ -331,18 +331,21 @@
 
   // Filter tabel detail (dipakai BERSAMA oleh renderTable dan exportCSV supaya
   // export mengeluarkan persis baris yang sedang tampil).
-  // opts: {status, location, query, exportStatus, exportStatusOf, pt, ptOf} —
+  // opts: {status, location, query, exportStatus, exportStatusOf, pt, ptOf, inspectors} —
   // query dicari di Item No., deskripsi, barcode; exportStatus: '', 'BELUM',
   // 'SUDAH', 'BERUBAH'; pt: '', 'Lyra', 'MNH' — baris tampil bila stock
   // (item, bin)-nya mencakup PT itu; baris tanpa PT (misal TIDAK ADA DI BIN)
-  // hanya tampil bila pt kosong ("Semua PT").
+  // hanya tampil bila pt kosong ("Semua PT"). inspectors: [] = semua inspector;
+  // bila terisi, baris tampil hanya bila inspector-nya termasuk yang dipilih.
   function filterDetailRows(baseRes, opts) {
     var st = opts.status || '', loc = opts.location || '', q = (opts.query || '').toLowerCase();
     var ex = opts.exportStatus || '', pt = opts.pt || '';
+    var insp = opts.inspectors || [];
     return (baseRes || []).filter(function (r) {
       if (st && r.status !== st) return false;
       if (loc && r.location !== loc) return false;
       if (q && (r.item.toLowerCase().indexOf(q) === -1 && r.description.toLowerCase().indexOf(q) === -1 && r.barcode.indexOf(q) === -1)) return false;
+      if (insp.length && insp.indexOf(r.inspector || '') === -1) return false;
       if (ex) {
         var es = opts.exportStatusOf ? opts.exportStatusOf(r) : r.exportStatus;
         if (es !== ex) return false;
@@ -721,6 +724,7 @@
     filterDetailRows: filterDetailRows, buildStockItemList: buildStockItemList,
     paginateList: paginateList, textMatches: textMatches,
     formatChosenFiles: formatChosenFiles, stockToggleLabel: stockToggleLabel,
+    inspectorFilterLabel: inspectorFilterLabel,
     LOGIN_USER: LOGIN_USER, LOGIN_PASS_HASH: LOGIN_PASS_HASH, checkLogin: checkLogin,
     exportRowKey: exportRowKey, nextBatchId: nextBatchId, computeExportStatus: computeExportStatus,
     buildExportCSV: buildExportCSV,
@@ -1156,6 +1160,50 @@
 
   function statusClass(s) { return 'badge ' + s.toLowerCase().replace(/ /g, '-'); }
 
+  // Filter inspector (multi-pick) untuk Tabel Detail Perbandingan.
+  // Daftar inspector diambil dari hasil yang sedang tampil; pilihan tersimpan
+  // di selectedInspectors dan dipakai BERSAMA oleh renderTable dan exportCSV.
+  var selectedInspectors = [];
+  var inspectorPanelList = '';
+  function inspectorFilterLabel(selected) {
+    if (!selected || !selected.length) return 'Semua inspector';
+    if (selected.length === 1) return selected[0];
+    return selected.length + ' inspector';
+  }
+  function updateInspectorBtn() {
+    $('inspectorFilterBtn').textContent = inspectorFilterLabel(selectedInspectors) + ' ▾';
+  }
+  function renderInspectorPanel(baseRes) {
+    var list = [];
+    baseRes.forEach(function (r) { var v = r.inspector || ''; if (v && list.indexOf(v) === -1) list.push(v); });
+    list.sort();
+    var key = list.join('|');
+    if (key === inspectorPanelList) return; // daftar tidak berubah -> jangan rebuild (panel tetap terbuka)
+    inspectorPanelList = key;
+    selectedInspectors = selectedInspectors.filter(function (s) { return list.indexOf(s) !== -1; });
+    var panel = $('inspectorPanel');
+    panel.innerHTML = '';
+    if (!list.length) {
+      var em = document.createElement('p'); em.className = 'info-line'; em.textContent = 'Belum ada inspector (upload file SO dulu).';
+      panel.appendChild(em);
+    }
+    list.forEach(function (name) {
+      var lab = document.createElement('label');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = name; cb.checked = selectedInspectors.indexOf(name) !== -1;
+      cb.addEventListener('change', function () {
+        if (cb.checked) { if (selectedInspectors.indexOf(name) === -1) selectedInspectors.push(name); }
+        else { selectedInspectors = selectedInspectors.filter(function (s) { return s !== name; }); }
+        updateInspectorBtn();
+        renderTable(resultsForSummary());
+      });
+      lab.appendChild(cb);
+      lab.appendChild(document.createTextNode(' ' + name));
+      panel.appendChild(lab);
+    });
+    updateInspectorBtn();
+  }
+
   function renderTable(baseRes) {
     var locSel = $('filterLocation');
     var curLoc = locSel.value;
@@ -1165,9 +1213,11 @@
     locSel.innerHTML = '<option value="">Semua lokasi</option>';
     locs.forEach(function (l) { var o = document.createElement('option'); o.value = l; o.textContent = l; locSel.appendChild(o); });
     locSel.value = curLoc;
+    renderInspectorPanel(baseRes);
     var list = filterDetailRows(baseRes, { status: $('filterStatus').value, location: curLoc, query: normStr($('search').value),
       exportStatus: $('filterExport').value, exportStatusOf: function (r) { return annOf(r).exportStatus; },
-      pt: $('filterPT').value, ptOf: function (r) { return stockPTsForRow(r, stockIndex); } });
+      pt: $('filterPT').value, ptOf: function (r) { return stockPTsForRow(r, stockIndex); },
+      inspectors: selectedInspectors });
     $('rowCount').textContent = 'Menampilkan ' + fmt(list.length) + ' dari ' + fmt(baseRes.length) + ' baris (filter tanggal/sesi di atas, ditambah filter di sini).';
     var tbody = $('detailBody');
     tbody.innerHTML = '';
@@ -1277,11 +1327,12 @@
 
   function exportCSV() {
     // Export mengikuti SEMUA filter yang sedang tampil di tabel detail
-    // (tanggal/sesi + status + lokasi + pencarian + status export + PT).
+    // (tanggal/sesi + status + lokasi + pencarian + status export + PT + inspector).
     var res = filterDetailRows(resultsForSummary(), { status: $('filterStatus').value, location: $('filterLocation').value,
       query: normStr($('search').value), exportStatus: $('filterExport').value,
       exportStatusOf: function (r) { return annOf(r).exportStatus; },
-      pt: $('filterPT').value, ptOf: function (r) { return stockPTsForRow(r, stockIndex); } });
+      pt: $('filterPT').value, ptOf: function (r) { return stockPTsForRow(r, stockIndex); },
+      inspectors: selectedInspectors });
     if (!res.length) return;
     // Baris "Sudah di-export" yang ikut ter-export ulang TANPA perubahan:
     // minta konfirmasi dulu supaya tidak dobel tanpa sengaja.
@@ -1661,6 +1712,15 @@
     $('filterLocation').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('filterExport').addEventListener('change', function () { renderTable(resultsForSummary()); });
     $('filterPT').addEventListener('change', function () { renderTable(resultsForSummary()); });
+    $('inspectorFilterBtn').addEventListener('click', function (e) {
+      e.stopPropagation();
+      var p = $('inspectorPanel');
+      p.style.display = p.style.display === 'none' ? 'block' : 'none';
+    });
+    document.addEventListener('click', function (e) {
+      var f = $('inspectorFilter');
+      if (f && !f.contains(e.target)) $('inspectorPanel').style.display = 'none';
+    });
     $('search').addEventListener('input', function () { renderTable(resultsForSummary()); });
     $('locSearch').addEventListener('input', function (e) { locSearch = e.target.value; locPage = 0; refresh(); });
     $('locPrevBtn').addEventListener('click', function () { if (locPage > 0) { locPage--; refresh(); } });

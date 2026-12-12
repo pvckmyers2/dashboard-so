@@ -159,6 +159,14 @@ check('filter lokasi LT2H + KURANG', so.filterDetailRows(allResults, { status: '
 check('filter cari 200807319', so.filterDetailRows(allResults, { status: '', location: '', query: '200807319' }).length, 1);
 check('filter cari + status KURANG', so.filterDetailRows(allResults, { status: 'KURANG', location: '', query: '200807319' }).map((r) => r.item), ['200807319']);
 check('tanpa filter = 31 baris', so.filterDetailRows(allResults, { status: '', location: '', query: '' }).length, 31);
+check('filter inspector Rahma 1 = 10 baris', so.filterDetailRows(allResults, { inspectors: ['Rahma 1'] }).length, 10);
+check('filter inspector 2 orang = 20 baris', so.filterDetailRows(allResults, { inspectors: ['Rahma 1', 'Rahma 12'] }).length, 20);
+check('filter inspector tidak ada = 0 baris', so.filterDetailRows(allResults, { inspectors: ['Tidak Ada'] }).length, 0);
+check('filter inspector + status KURANG (RAHMA1) = 5 baris', so.filterDetailRows(allResults, { status: 'KURANG', inspectors: ['RAHMA1'] }).length, 5);
+check('filter inspector wulan dan linda = 1 baris', so.filterDetailRows(allResults, { inspectors: ['wulan dan linda'] }).length, 1);
+check('label inspector: tidak pilih = Semua inspector', so.inspectorFilterLabel([]), 'Semua inspector');
+check('label inspector: 1 orang = namanya', so.inspectorFilterLabel(['Rahma 1']), 'Rahma 1');
+check('label inspector: 2 orang = 2 inspector', so.inspectorFilterLabel(['Rahma 1', 'Rahma 12']), '2 inspector');
 
 // 8. Status Export: deteksi perubahan, nomor batch, kolom CSV
 console.log('== 8. Status Export ==');
